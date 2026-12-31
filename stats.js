@@ -25,20 +25,21 @@ export function priceStalled(times, time, now) {
   return now - Math.max(...times.map((t) => (t ? new Date(t).getTime() : 0))) > 15 * 60e3;
 }
 
-// date의 종가(atOpen이면 장 시작 가격)에 샀다고 가정한 결과. 하루 봉만 보므로 같은 날 둘 다 닿으면 손절로 본다.
-export function assumed(bars, date, plan, r, atOpen = false) {
+// 살 가격의 중간값에 샀다고 가정한 결과. sameDay면 date에 그 값까지 내려와야 산다.
+// 하루 봉만 보므로 같은 날 둘 다 닿으면 손절로 보고, 산 날의 고가는 사기 전이었을 수 있어 목표로 치지 않는다.
+export function assumed(bars, date, plan, r, sameDay = false) {
   const at = bars.findIndex((b) => b.date === date);
   if (at < 0) return null;
-  const price = atOpen ? bars[at].open : bars[at].close, start = atOpen ? at : at + 1, after = bars.slice(start, start + plan.maxDays);
-  if (atOpen && price > plan.skipAbove) return { date, price, value: price, days: 0, net: 0, exit: null, skipped: true };
-  let value = price, exit = null, days = 0;
+  const price = Math.round(((plan.buyLow ?? plan.buyHigh) + plan.buyHigh) / 2), start = sameDay ? at : at + 1, after = bars.slice(start, start + plan.maxDays);
+  if (sameDay && bars[at].low > price) return { date, price, value: price, days: 0, net: 0, exit: null, skipped: true };
+  let value = bars[at].close, exit = null, days = 0;
   for (const b of after) {
     days++;
-    const reason = b.low <= plan.stop ? 'stop' : b.high >= plan.target ? 'target' : days === plan.maxDays ? 'time' : null;
+    const reason = b.low <= plan.stop ? 'stop' : b.high >= plan.target && b.date !== date ? 'target' : days === plan.maxDays ? 'time' : null;
     value = reason === 'stop' ? Math.min(b.open, plan.stop) : reason === 'target' ? plan.target : b.close;
     if (reason) { exit = { date: b.date, reason }; break; }
   }
   // 채점(costs.ts의 netReturn)과 같은 비용
-  const net = days ? (value * (1 - r.slip) * (1 - r.fee - r.sellTax)) / (price * (1 + r.slip) * (1 + r.fee)) - 1 : 0;
+  const net = (value * (1 - r.slip) * (1 - r.fee - r.sellTax)) / (price * (1 + r.slip) * (1 + r.fee)) - 1;
   return { date, price, value, days, net, exit };
 }

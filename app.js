@@ -326,22 +326,22 @@ function scoreBlock(title, sims) {
     sims.map(simRow)];
 }
 
-function assumedCard(x, a, plan, where, href) {
-  const diff = a.value / a.price - 1, status = a.skipped ? '너무 높게 시작해 사지 않음' : a.exit ? `${EXIT[a.exit.reason]} ${day(a.exit.date)}에 끝남` : a.days ? `보유 ${a.days}거래일째` : '아직 장이 열리지 않음';
+function assumedCard(x, a, plan, href) {
+  const diff = a.value / a.price - 1, status = a.skipped ? '그 값까지 내려오지 않아 사지 못함' : a.exit ? `${EXIT[a.exit.reason]} ${day(a.exit.date)}에 끝남` : a.days ? `보유 ${a.days}거래일째` : '아직 장이 열리지 않음';
   return h(href ? 'a' : 'div', { class: 'stock', href },
-    h('span', { class: 'title' }, h('span', { class: 'name' }, x.name, h('small', null, `${horizon(x)}. ${day(a.date)} ${where}에 ${a.skipped ? '볼 때 ' : '삼. '}${status}`)), priceTag(x)),
+    h('span', { class: 'title' }, h('span', { class: 'name' }, x.name, h('small', null, `${horizon(x)}. ${day(a.date)} ${won(a.price)}에 ${a.skipped ? '사려 했지만 ' : '삼. '}${status}`)), priceTag(x)),
     stockChart(x, plan, a.skipped ? {} : { bought: a.price, since: a.date }),
     !a.skipped && [h('dl', { class: 'strip even' },
       h('div', null, h('dt', null, '산 값'), h('dd', null, won(a.price))),
       h('div', null, h('dt', null, a.exit ? '판 값' : '지금 값'), h('dd', null, won(a.value))),
       h('div', null, h('dt', null, '오르내림'), h('dd', { class: tone(diff) }, pct(diff)))),
-    h('p', { class: 'quiet' }, a.days ? ['수수료와 세금까지 빼면 ', h('b', { class: tone(a.net) }, pct(a.net))] : '다음 거래일부터 가격과 수익률이 바뀝니다.')]);
+    h('p', { class: 'quiet' }, '수수료와 세금까지 빼면 ', h('b', { class: tone(a.net) }, pct(a.net)), !a.days && '. 다음 거래일부터 바뀝니다.')]);
 }
 function assumedView() {
   const rows = data.recent.map((x) => [x, assumed(x.bars ?? [], x.versions.at(-1).opinion.dataDate, x.versions.at(-1).plan, x.cost)]).filter(([, a]) => a);
-  return rows.length > 0 && [h('h2', { class: 'lead' }, '추천 전날 종가에 샀다면'),
-    h('p', { class: 'quiet' }, '추천을 보고 바로 샀다고 가정한 참고 성적입니다. 실제로는 그 가격에 살 수 없으므로 아래의 채점에는 넣지 않습니다.'),
-    rows.map(([x, a]) => assumedCard(x, a, x.versions.at(-1).plan, '종가', `#rec-${x.id}`))];
+  return rows.length > 0 && [h('h2', { class: 'lead' }, '살 가격 중간값에 샀다면'),
+    h('p', { class: 'quiet' }, '추천한 살 가격의 중간값에 바로 샀다고 가정한 참고 성적입니다. 실제로 그 값에 살 수 있었는지는 보지 않으므로 아래의 채점에는 넣지 않습니다.'),
+    rows.map(([x, a]) => assumedCard(x, a, x.versions.at(-1).plan, `#rec-${x.id}`))];
 }
 function pastView() {
   const rows = data.past.map((x) => [x, assumed(x.bars ?? [], x.trade_date, x.plan, data.cost[x.market], true)]).filter(([, a]) => a);
@@ -349,12 +349,12 @@ function pastView() {
   if (!bought.length) return null;
   const diff = avg((a) => a.value / a.price - 1), net = avg((a) => a.net), [{ trade_date, data_date }] = data.past;
   return [h('h2', { class: 'lead' }, `${day(trade_date)}에 추천했다면`),
-    h('p', { class: 'quiet' }, `${day(data_date)}까지의 자료로 뽑아 ${day(trade_date)} 장 시작 가격에 샀다고 가정했습니다. 뉴스 판단 없이 규칙으로만 골랐고, 아래의 채점에는 넣지 않습니다.`),
+    h('p', { class: 'quiet' }, `${day(data_date)}까지의 자료로 뽑아 ${day(trade_date)} 살 가격의 중간값에 샀다고 가정했습니다. 평균은 산 종목만 계산합니다. 뉴스 판단 없이 규칙으로만 골랐고, 아래의 채점에는 넣지 않습니다.`),
     h('dl', { class: 'strip even' },
       h('div', null, h('dt', null, '평균'), h('dd', { class: tone(diff) }, pct(diff))),
       h('div', null, h('dt', null, '비용 빼면'), h('dd', { class: tone(net) }, pct(net))),
       h('div', null, h('dt', null, '이익 난 종목'), h('dd', null, `${bought.length}개 중 ${bought.filter((a) => a.net > 0).length}개`))),
-    rows.map(([x, a]) => assumedCard(x, a, x.plan, '시작 가격'))];
+    rows.map(([x, a]) => assumedCard(x, a, x.plan))];
 }
 function scoreView() {
   const { scored, cost } = data, c = cost.KOSPI;

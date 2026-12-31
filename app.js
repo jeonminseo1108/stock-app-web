@@ -1,5 +1,5 @@
-import { SUPABASE_KEY, SUPABASE_URL, VAPID_PUBLIC_KEY } from './config.js';
-import { buyState, dayCount, gain, isOpenDay, lastDay, position, heldPlan } from './position.js';
+import { SUPABASE_KEY, SUPABASE_URL } from './config.js';
+import { buyState, dayCount, gain, isOpenDay, lastDay, position, heldPlan, withReviews } from './position.js';
 import { priceStalled, summarize, recentFrom, watchList } from './stats.js';
 import { average, mergeBars, monthStarts, spread } from './candles.js';
 import { expiry, serviceState } from './status.js';
@@ -7,7 +7,7 @@ import { applyQuote } from './live.js';
 
 const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (id) => document.getElementById(id);
-const worker = navigator.serviceWorker?.register('./sw.js', { type: 'module' });
+navigator.serviceWorker?.register('./sw.js', { type: 'module' });
 const native = window.RiceantApp; // 설치한 앱(ver1)에서만 있다. android의 MainActivity.Bridge
 let data = null, loadedAt = 0;
 
@@ -38,7 +38,7 @@ async function get(query) {
 // ---------- 불러오기 ----------
 async function load() {
   // shortcut: 매매 기록은 1000건까지 읽는다. 그보다 많아지면 나눠 읽는다.
-  const [runs, trades, holidays, rates, sims, services, past] = await Promise.all([
+  const [runs, trades, holidays, rates, sims, services, past, afternoons] = await Promise.all([
     get(db.from('runs').select('*').not('finished_at', 'is', null).order('trade_date', { ascending: false }).limit(1)),
     get(db.from('trades').select('*').order('traded_at')),
     get(db.from('market_holidays').select('date')),
@@ -47,6 +47,7 @@ async function load() {
     get(db.from('sim_trades').select('*, recommendations(name,market,horizon,first_date,dismissed)').order('rec_id', { ascending: false })),
     get(db.from('services').select('*')),
     get(db.from('backtests').select('*').gte('trade_date', recentFrom(kst().slice(0, 10))).order('points', { ascending: false })),
+    get(db.from('afternoons').select('*').order('trade_date', { ascending: false }).limit(130)),
   ]);
   const since = kst(Date.now() - 95 * 86400e3).slice(0, 10);
   const traded = [...new Set(trades.map((t) => t.rec_id))];
@@ -61,10 +62,13 @@ async function load() {
     const versions = r.rec_versions.sort((a, b) => (a.trade_date < b.trade_date ? 1 : -1));
     const own = trades.filter((t) => t.rec_id === r.id).map((t) => ({ ...t, price: +t.price }));
     const pos = position(own, cost[r.market]), lot = pos.lot?.version_id;
+    const all = withReviews(versions, afternoons, r.id).sort((a, b) => b.id - a.id), last = all.find((v) => v.afternoon);
     return { ...r, versions, now: versions[0], before: versions[1], trades: own, pos, cost: cost[r.market],
-      bought: versions.find((v) => v.id === lot), plan: heldPlan(versions, lot),
+      bought: versions.find((v) => v.id === lot), plan: heldPlan(all, lot),
+      // 마지막 아침 분석 뒤에 나온 오후 점검
+      review: last && last.trade_date >= (versions[0]?.trade_date ?? '') ? last : null,
       // 산 뒤에 나온 계획 수정, 큰 소식, 매도 의견. 최근 것부터
-      news: lot ? versions.filter((v) => v.id > lot && (v.opinion.update || v.action === 'sell')) : [] };
+      news: lot ? all.filter((v) => v.id > lot && (v.opinion.update || v.action === 'sell')) : [] };
   });
   const held = items.filter((x) => x.pos.qty > 0);
   const heldCodes = new Set(held.map((x) => x.code));
@@ -89,7 +93,8 @@ async function load() {
     for (const x of [...items, ...seen, ...past]) if (x.code === code) Object.assign(x, { bars, price, minuteAt: live?.t ?? null, prevClose: base, change: base ? price.value / base - 1 : null });
   }));
   const scored = sims.map((x) => ({ ...x.recommendations, ...x.state, id: x.rec_id, indexReturn: x.index_return === null ? null : +x.index_return }));
-  data = { run, days, seen, recent, past, top, held, sold, items, scored, cost, services };
+  const afternoon = afternoons[0] && afternoons[0].trade_date >= (run?.trade_date ?? '') ? afternoons[0] : null;
+  data = { run, afternoon, days, seen, recent, past, top, held, sold, items, scored, cost, services };
   loadedAt = Date.now();
 }
 
@@ -116,7 +121,7 @@ async function updatePrices() {
     document.querySelectorAll('#view details').forEach((d, i) => { d.open = open[i] ?? false; });
     scrollTo(0, y);
   }
-  await notices();
+  notices();
 }
 
 // ---------- 그림 ----------
@@ -191,6 +196,19 @@ function outlookView(run) {
       h('p', null, p.text), source(p.source))))));
 }
 
+// 장이 끝나기 전 점검. 오늘 화면 맨 위에 한 번에 보여준다.
+const avoid = (x) => !!x.review && x.review.action !== 'buy';
+const verdict = (x) => (x.pos.qty > 0 ? (x.review.action === 'sell' ? '매도 의견' : x.review.opinion.update ? '계획 변경' : '그대로 보유')
+  : { buy: '추천 그대로', hold: '오늘은 사지 않기', sell: '추천을 거둠' }[x.review.action]);
+const alarming = (x) => (x.pos.qty > 0 ? x.review.action === 'sell' || !!x.review.opinion.update : avoid(x));
+function afternoonView() {
+  const a = data.afternoon, rows = data.items.filter((x) => a && x.review?.trade_date === a.trade_date).sort((x, y) => alarming(y) - alarming(x));
+  return a && h('section', { class: 'news' }, h('h3', null, '오후 점검', h('small', null, when(kst(a.finished_at)))), h('p', null, a.summary),
+    rows.map((x) => h('a', { class: 'row', href: `#rec-${x.id}` }, h('span', null, x.name), h('b', { class: alarming(x) ? 'down' : 'quiet' }, verdict(x)))));
+}
+const reviewView = (x, fresh) => h('section', { class: `news${fresh ? ' fresh' : ''}` }, h('h3', null, `오후 점검: ${verdict(x)}`, h('small', null, when(kst(x.review.at)))),
+  h('p', { class: 'quiet' }, `점검할 때 ${won(x.review.price)}`), points(x.review.opinion.reasons), h('h3', null, '반대로 볼 이유'), points(x.review.opinion.counter), x.review.opinion.sources.map(source));
+
 // ---------- 보유 종목 소식 ----------
 // 기기마다 어디까지 봤는지 기억한다. 앱을 연 뒤에 본 것은 닫을 때까지 계속 강조한다.
 const seenNews = () => { try { return JSON.parse(localStorage.getItem('seen-news')) ?? {}; } catch { return {}; } };
@@ -219,15 +237,16 @@ const planStrip = (p) => h('dl', { class: 'strip' },
 
 function topView() {
   const { top, run, days, seen } = data;
-  return [outlookView(run), h('h2', { class: 'lead' }, top.length ? `오늘 살 만한 종목 ${top.length}개` : '오늘은 살 만한 종목이 없습니다'),
+  return [outlookView(run), afternoonView(), h('h2', { class: 'lead' }, top.length ? `오늘 살 만한 종목 ${top.length}개` : '오늘은 살 만한 종목이 없습니다'),
     !top.length && h('p', { class: 'quiet' }, run ? '60점을 넘은 종목이 없으면 억지로 채우지 않습니다.' : '새 추천은 거래일 아침에 올라옵니다.'),
     top.map((x) => {
       const p = x.now.plan, n = dayCount(x.first_date, x.now.trade_date, days);
       return h('a', { class: 'stock pick', href: `#rec-${x.id}` },
+        avoid(x) && h('p', { class: 'flag' }, h('b', null, `오후 점검: ${verdict(x)}`), h('span', null, lead(x.review.opinion.reasons[0]))),
         h('span', { class: 'title' }, h('b', { class: 'rank' }, x.now.rank), h('span', { class: 'name' }, x.name, h('small', null, `${x.now.score}점, ${horizon(x)}, ${n === 1 ? '새 추천' : `추천 ${n}일째`}`)), priceTag(x)),
         stockChart(x, p), planStrip(p),
         h('p', null, lead(x.now.opinion.reasons[0])),
-        h('p', { class: 'quiet' }, `살 시간 ${p.buyFrom}~${p.buyTo}${x.price ? `. ${x.price.at} 기준 ${STATE[buyState(x.price.value, p)]}` : ''}`));
+        h('p', { class: 'quiet' }, `살 시간 ${p.buyFrom}~${p.buyTo}${x.price && !avoid(x) ? `. ${x.price.at} 기준 ${STATE[buyState(x.price.value, p)]}` : ''}`));
     }),
     seen.length > 0 && [h('h2', { class: 'lead' }, `함께 살펴본 종목 ${seen.length}개`), h('p', { class: 'quiet' }, '60점에 못 미쳐 추천하지 않았습니다. 가격은 산다면 참고할 값입니다. 누르면 자세한 이유가 나옵니다.'),
       seen.map((x) => h('a', { class: 'stock', href: `#see-${x.code}` },
@@ -281,14 +300,16 @@ function detailView(id) {
   if (!x?.now) return [h('h1', null, '추천을 찾을 수 없습니다'), h('p', null, h('a', { href: '#top' }, 'Top 5로 돌아가기'))];
   const holding = x.pos.qty > 0, v = x.now, plan = holding ? x.plan ?? v.plan : v.plan;
   const fresh = holding && isFresh(x), changed = fresh ? moved(x.news[0]).map(([k]) => k) : [];
+  const told = x.news[0]?.action === 'sell' && x.news[0].id === x.review?.id; // 오후 점검 칸이 같은 내용을 보여준다
   if (holding) markSeen(x);
   const profit = holding && x.price && gain(x.pos.qty, x.pos.avgPrice, x.price.value, x.cost);
   const buyable = !holding && data.top.includes(x);
   return [h('div', { class: 'title' }, h('h1', { class: 'name' }, x.name), priceTag(x)),
     h('p', { class: 'quiet' }, holding ? `${x.pos.qty}주 보유, 평균 ${won(x.pos.avgPrice)}` :
       buyable ? `${rankText(x)}, 추천 ${dayCount(x.first_date, x.now.trade_date, data.days)}일째, 예상 보유 ${horizon(x)}` : '지금은 Top 5에 없는 추천입니다.'),
-    holding && x.news.length > 0 && newsView(x.news[0], fresh),
-    buyable && x.price && h('p', null, h('strong', null, STATE[buyState(x.price.value, plan)])),
+    holding && x.news.length > 0 && !told && newsView(x.news[0], fresh),
+    x.review && reviewView(x, told && fresh),
+    buyable && x.price && !avoid(x) && h('p', null, h('strong', null, STATE[buyState(x.price.value, plan)])),
     profit !== false && profit !== null && profit !== undefined && h('p', null, '지금 팔면 ', h('strong', { class: tone(profit) }, signed(profit)), ' (수수료와 세금을 뺀 추정)'),
     stockChart(x, plan, { big: true, bought: holding && x.pos.avgPrice }), !holding && planStrip(plan), planRows(plan, holding && kst(x.pos.lot.traded_at).slice(0, 10), changed),
     buyable && h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: () => tradeDialog(x, 'buy') }, '구매함'), h('button', { onclick: () => hide(x) }, '관심 없음')),
@@ -389,7 +410,7 @@ function scoreView() {
 const VERSION = 'ver1'; // 새 버전을 낼 때 git 태그와 함께 올린다
 const HELP = { kis: '가격과 수급을 받습니다. 하루짜리 접속 토큰은 앱이 알아서 새로 받습니다. 아래는 1년마다 다시 신청하는 키의 기한입니다.',
   data_go: '전 종목의 하루 시세를 받습니다. 키 하나를 계속 씁니다. 기한은 신청한 계정의 마이페이지, 활용기간에 나옵니다. 비워 두어도 기한이 지나면 여기에 원인이 표시됩니다.',
-  dart: '공시와 실적을 받습니다. 기한이 따로 안내되어 있지 않습니다.', claude: '평일 아침 7시 30분쯤 종목을 평가합니다. Claude 구독 사용량을 씁니다.' };
+  dart: '공시와 실적을 받습니다. 기한이 따로 안내되어 있지 않습니다.', claude: '평일 아침 7시 30분쯤 종목을 평가하고, 오후 2시 40분쯤 추천과 보유 종목을 다시 점검합니다. Claude 구독 사용량을 씁니다.' };
 function settingsView() {
   const today = kst().slice(0, 10);
   return [h('div', { class: 'head' }, h('h1', null, '설정')), h('h2', null, '연결 상태'),
@@ -410,8 +431,8 @@ function settingsView() {
         h('p', { class: 'quiet' }, HELP[x.id]),
         keyed && h('label', null, h('span', null, '키 기한 ', left ? h('b', { class: left.tone }, left.text) : h('b', { class: 'warn' }, '아직 모름')), input));
     }),
-    h('h2', null, '계정'), h('p', { class: 'quiet' }, native ? '로그아웃하면 위젯의 추천이 지워지고 이 앱의 알림도 꺼집니다.' : '로그아웃하면 이 기기의 알림도 꺼집니다.'), h('button', { onclick: logout }, '로그아웃'),
-    native && [h('h2', null, '알림과 위젯'), h('p', null, native.pushToken?.() ? '이 앱으로 알림이 옵니다. 같은 알림이 두 번 오면 예전 Riceant의 설정에서 로그아웃하세요.' : '이 앱의 알림은 꺼져 있습니다. 예전 Riceant를 지우지 마세요.'), h('p', null, '위젯은 홈 화면의 빈 곳을 길게 눌러 위젯에서 Riceant를 고르면 나옵니다.')],
+    h('h2', null, '계정'), h('p', { class: 'quiet' }, native ? '로그아웃하면 위젯의 추천이 지워지고 이 앱의 알림도 꺼집니다.' : '알림과 위젯은 설치한 앱에서만 됩니다.'), h('button', { onclick: logout }, '로그아웃'),
+    native && [h('h2', null, '알림과 위젯'), h('p', null, native.pushToken?.() ? '이 앱으로 알림이 옵니다.' : '알림이 꺼져 있습니다. 화면 위쪽의 알림 켜기를 눌러 주세요.'), h('p', null, '위젯은 홈 화면의 빈 곳을 길게 눌러 위젯에서 Riceant를 고르면 나옵니다.')],
     h('h2', null, '앱 정보'), h('p', null, `Riceant ${VERSION}${native ? '' : ' (Chrome에서 실행)'}`), h('p', null, h('a', { href: 'Riceant.apk', download: 'Riceant.apk' }, '안드로이드 설치 파일 받기 (APK)'))];
 }
 
@@ -428,10 +449,12 @@ function render() {
 }
 
 // ---------- 상단 상태 ----------
-async function notices() {
+function notices() {
   const out = [], now = kst(), today = now.slice(0, 10), time = now.slice(11);
   if (isOpenDay(today, data.days) && time >= '08:30' && data.run?.trade_date !== today)
     out.push(h('p', null, '오늘 분석이 없습니다. 아래는 지난 분석입니다.', h('a', { href: '#settings' }, '원인 보기')));
+  if (isOpenDay(today, data.days) && time >= '15:05' && data.held.length + data.top.length > 0 && data.afternoon?.trade_date !== today)
+    out.push(h('p', null, '오늘 오후 점검이 없습니다. 보유 종목은 현재가와 손절가를 직접 확인해 주세요.'));
   for (const x of data.services) {
     const left = expiry(x.expires_on, today);
     if (serviceState(x).tone === 'bad') out.push(h('p', null, `${x.name}에 문제가 있습니다.`, h('a', { href: '#settings' }, '원인 보기')));
@@ -441,16 +464,9 @@ async function notices() {
   if (isOpenDay(today, data.days) && priceStalled(times, time, Date.now()))
     out.push(h('p', null, latest ? `가격 알림이 멈췄습니다. 마지막 확인 ${day(kst(latest))} ${kst(latest).slice(11)}` : '가격 알림이 아직 시작되지 않았습니다.'));
   if (data.priceError) out.push(h('p', null, `현재가를 받지 못했습니다. ${data.priceError}`, h('button', { onclick: updatePrices }, '다시 받기')));
-  if (native?.pushToken ? !native.pushToken() : !native && !(await subscription().catch(() => null))) out.push(h('p', null, '알림이 꺼져 있음', h('button', { onclick: enablePush }, '알림 켜기')));
+  if (native && !native.pushToken?.()) out.push(h('p', null, '알림이 꺼져 있음', h('button', { onclick: () => (native.enablePush ? native.enablePush() : toast('설정 맨 아래에서 새 설치 파일을 받아 업데이트해 주세요.')) }, '알림 켜기')));
   $('notices').replaceChildren(...out);
 }
-
-async function subscription() {
-  if (!worker || !('PushManager' in window) || Notification.permission !== 'granted') return null;
-  await worker;
-  return (await navigator.serviceWorker.ready).pushManager.getSubscription();
-}
-const savePush = (sub) => get(db.from('push_subscriptions').upsert({ endpoint: sub.endpoint, keys: sub.toJSON().keys }));
 
 addEventListener('push', async (e) => { // 앱이 알림 주소를 받았거나 실패했다
   try {
@@ -458,23 +474,10 @@ addEventListener('push', async (e) => { // 앱이 알림 주소를 받았거나 
     await saveApp();
     toast('알림을 켰습니다');
     render();
-    await notices();
+    notices();
   } catch (err) { toast(`알림을 켜지 못했습니다. ${reason(err)}`); }
 });
 const saveApp = () => get(db.from('push_subscriptions').upsert({ endpoint: `fcm:${native.pushToken()}`, keys: {} }));
-async function enablePush() {
-  if (native) return native.enablePush();
-  try {
-    if (!worker || !('PushManager' in window)) return toast('이 브라우저는 알림을 지원하지 않습니다. Chrome에서 열어 주세요.');
-    if (await Notification.requestPermission() !== 'granted') return toast('알림이 막혀 있습니다. Chrome 사이트 설정에서 알림을 허용해 주세요.');
-    await worker;
-    const reg = await navigator.serviceWorker.ready;
-    await savePush(await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: VAPID_PUBLIC_KEY }));
-    toast('알림을 켰습니다');
-    await notices();
-  } catch (e) { toast(`알림을 켜지 못했습니다. ${reason(e)}`); }
-}
-
 let toastTimer;
 function toast(text, action, onclick) {
   clearTimeout(toastTimer);
@@ -575,11 +578,6 @@ async function logout() {
       if (native.pushToken?.()) await get(db.from('push_subscriptions').delete().eq('endpoint', `fcm:${native.pushToken()}`));
       native.clearWidget();
     }
-    const sub = await subscription();
-    if (sub) {
-      await get(db.from('push_subscriptions').delete().eq('endpoint', sub.endpoint));
-      await sub.unsubscribe();
-    }
     const { error } = await db.auth.signOut({ scope: 'local' });
     if (error) throw error;
     location.hash = '';
@@ -593,7 +591,7 @@ async function refresh() {
   try {
     await load();
     render();
-    await notices();
+    notices();
     if (native) linkWidget().catch((e) => toast(`위젯과 알림을 연결하지 못했습니다. ${reason(e)}`));
     updatePrices().catch(() => {}); // 저장된 가격을 먼저 보여주고 현재가로 바꾼다
   } catch (e) {
@@ -613,5 +611,3 @@ document.addEventListener('visibilitychange', () => {
 });
 setInterval(() => { if (!document.hidden && data && kst().slice(11) <= '15:31') updatePrices().catch(() => {}); }, 30e3);
 await refresh();
-// 이미 켜 둔 기기는 서버 기록이 지워졌어도 다시 등록해 둔다.
-if (data) subscription().then((sub) => sub && savePush(sub)).catch(() => {});

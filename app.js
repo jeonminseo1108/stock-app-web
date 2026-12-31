@@ -410,8 +410,8 @@ function settingsView() {
         h('p', { class: 'quiet' }, HELP[x.id]),
         keyed && h('label', null, h('span', null, '키 기한 ', left ? h('b', { class: left.tone }, left.text) : h('b', { class: 'warn' }, '아직 모름')), input));
     }),
-    h('h2', null, '계정'), h('p', { class: 'quiet' }, native ? '로그아웃하면 위젯의 추천도 지워집니다.' : '로그아웃하면 이 기기의 알림도 꺼집니다.'), h('button', { onclick: logout }, '로그아웃'),
-    native && [h('h2', null, '알림과 위젯'), h('p', null, '알림은 아직 Chrome으로 켠 예전 Riceant가 보냅니다. 예전 앱을 지우지 마세요.'), h('p', null, '위젯은 홈 화면의 빈 곳을 길게 눌러 위젯에서 Riceant를 고르면 나옵니다.')],
+    h('h2', null, '계정'), h('p', { class: 'quiet' }, native ? '로그아웃하면 위젯의 추천이 지워지고 이 앱의 알림도 꺼집니다.' : '로그아웃하면 이 기기의 알림도 꺼집니다.'), h('button', { onclick: logout }, '로그아웃'),
+    native && [h('h2', null, '알림과 위젯'), h('p', null, native.pushToken?.() ? '이 앱으로 알림이 옵니다. 같은 알림이 두 번 오면 예전 Riceant의 설정에서 로그아웃하세요.' : '이 앱의 알림은 꺼져 있습니다. 예전 Riceant를 지우지 마세요.'), h('p', null, '위젯은 홈 화면의 빈 곳을 길게 눌러 위젯에서 Riceant를 고르면 나옵니다.')],
     h('h2', null, '앱 정보'), h('p', null, `Riceant ${VERSION}${native ? '' : ' (Chrome에서 실행)'}`), h('p', null, h('a', { href: 'Riceant.apk', download: 'Riceant.apk' }, '안드로이드 설치 파일 받기 (APK)'))];
 }
 
@@ -441,7 +441,7 @@ async function notices() {
   if (isOpenDay(today, data.days) && priceStalled(times, time, Date.now()))
     out.push(h('p', null, latest ? `가격 알림이 멈췄습니다. 마지막 확인 ${day(kst(latest))} ${kst(latest).slice(11)}` : '가격 알림이 아직 시작되지 않았습니다.'));
   if (data.priceError) out.push(h('p', null, `현재가를 받지 못했습니다. ${data.priceError}`, h('button', { onclick: updatePrices }, '다시 받기')));
-  if (!native && !(await subscription().catch(() => null))) out.push(h('p', null, '알림이 꺼져 있음', h('button', { onclick: enablePush }, '알림 켜기')));
+  if (native?.pushToken ? !native.pushToken() : !native && !(await subscription().catch(() => null))) out.push(h('p', null, '알림이 꺼져 있음', h('button', { onclick: enablePush }, '알림 켜기')));
   $('notices').replaceChildren(...out);
 }
 
@@ -452,7 +452,18 @@ async function subscription() {
 }
 const savePush = (sub) => get(db.from('push_subscriptions').upsert({ endpoint: sub.endpoint, keys: sub.toJSON().keys }));
 
+addEventListener('push', async (e) => { // 앱이 알림 주소를 받았거나 실패했다
+  try {
+    if (e.detail) return toast(e.detail);
+    await saveApp();
+    toast('알림을 켰습니다');
+    render();
+    await notices();
+  } catch (err) { toast(`알림을 켜지 못했습니다. ${reason(err)}`); }
+});
+const saveApp = () => get(db.from('push_subscriptions').upsert({ endpoint: `fcm:${native.pushToken()}`, keys: {} }));
 async function enablePush() {
+  if (native) return native.enablePush();
   try {
     if (!worker || !('PushManager' in window)) return toast('이 브라우저는 알림을 지원하지 않습니다. Chrome에서 열어 주세요.');
     if (await Notification.requestPermission() !== 'granted') return toast('알림이 막혀 있습니다. Chrome 사이트 설정에서 알림을 허용해 주세요.');
@@ -555,11 +566,13 @@ async function widgetHash() {
 async function linkWidget() {
   await get(db.from('widget_tokens').upsert({ token_hash: await widgetHash() }, { ignoreDuplicates: true }));
   native.refreshWidget();
+  if (native.pushToken?.()) await saveApp(); // 주소가 바뀌었을 수 있다
 }
 async function logout() {
   try {
     if (native) {
       await get(db.from('widget_tokens').delete().eq('token_hash', await widgetHash()));
+      if (native.pushToken?.()) await get(db.from('push_subscriptions').delete().eq('endpoint', `fcm:${native.pushToken()}`));
       native.clearWidget();
     }
     const sub = await subscription();
@@ -581,7 +594,7 @@ async function refresh() {
     await load();
     render();
     await notices();
-    if (native) linkWidget().catch((e) => toast(`위젯을 연결하지 못했습니다. ${reason(e)}`));
+    if (native) linkWidget().catch((e) => toast(`위젯과 알림을 연결하지 못했습니다. ${reason(e)}`));
     updatePrices().catch(() => {}); // 저장된 가격을 먼저 보여주고 현재가로 바꾼다
   } catch (e) {
     if (data) return toast(`새로 불러오지 못했습니다. ${reason(e)}`);

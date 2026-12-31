@@ -512,7 +512,14 @@ async function refresh() {
 }
 
 addEventListener('hashchange', () => { if (data) { render(); scrollTo(0, 0); $('view').focus({ preventScroll: true }); } });
-document.addEventListener('visibilitychange', () => { if (!document.hidden && data && !$('dialog').open && Date.now() - loadedAt > 60e3) refresh(); });
+// 닫지 않고 오래 둔 앱은 화면 파일까지 새로 받는다. 입력하던 중이면 그대로 둔다.
+const openedAt = Date.now();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || $('dialog').open) return;
+  const typing = [...document.querySelectorAll('#view form input')].some((i) => i.value);
+  if (Date.now() - openedAt > 10 * 60e3 && navigator.onLine && !typing) location.reload();
+  else if (data && Date.now() - loadedAt > 60e3) refresh();
+});
 setInterval(() => { if (!document.hidden && data && kst().slice(11) <= '15:31') updatePrices().catch(() => {}); }, 30e3);
 await refresh();
 // 이미 켜 둔 기기는 서버 기록이 지워졌어도 다시 등록해 둔다.

@@ -202,7 +202,7 @@ const verdict = (x) => (x.pos.qty > 0 ? (x.review.action === 'sell' ? '매도 �
   : { buy: '추천 그대로', hold: '오늘은 사지 않기', sell: '추천을 거둠' }[x.review.action]);
 const alarming = (x) => (x.pos.qty > 0 ? x.review.action === 'sell' || !!x.review.opinion.update : avoid(x));
 function afternoonView() {
-  const a = data.afternoon, rows = data.items.filter((x) => a && x.review?.trade_date === a.trade_date).sort((x, y) => alarming(y) - alarming(x));
+  const a = data.afternoon, rows = data.items.filter((x) => a && x.review?.trade_date === a.trade_date && (!x.hidden || x.pos.qty > 0)).sort((x, y) => alarming(y) - alarming(x));
   return a && h('section', { class: 'news' }, h('h3', null, '오후 점검', h('small', null, when(kst(a.finished_at)))), h('p', null, a.summary),
     rows.map((x) => h('a', { class: 'row', href: `#rec-${x.id}` }, h('span', null, x.name), h('b', { class: alarming(x) ? 'down' : 'quiet' }, verdict(x)))));
 }
@@ -453,7 +453,7 @@ function notices() {
   const out = [], now = kst(), today = now.slice(0, 10), time = now.slice(11);
   if (isOpenDay(today, data.days) && time >= '08:30' && data.run?.trade_date !== today)
     out.push(h('p', null, '오늘 분석이 없습니다. 아래는 지난 분석입니다.', h('a', { href: '#settings' }, '원인 보기')));
-  if (isOpenDay(today, data.days) && time >= '15:05' && data.held.length + data.top.length > 0 && data.afternoon?.trade_date !== today)
+  if (isOpenDay(today, data.days) && time >= '15:15' && data.held.length + data.top.length > 0 && data.afternoon?.trade_date !== today)
     out.push(h('p', null, '오늘 오후 점검이 없습니다. 보유 종목은 현재가와 손절가를 직접 확인해 주세요.'));
   for (const x of data.services) {
     const left = expiry(x.expires_on, today);

@@ -295,8 +295,8 @@ function scoreView() {
 }
 
 // ---------- 설정 ----------
-const HELP = { kis: '가격과 수급을 받습니다. 기한은 KIS Developers에서 신청한 날부터 1년입니다. 처음 값은 계산한 날짜라 확인이 필요합니다.',
-  data_go: '전 종목의 하루 시세를 받습니다. 기한은 공공데이터포털 마이페이지의 활용기간에 나옵니다.',
+const HELP = { kis: '가격과 수급을 받습니다. 하루짜리 접속 토큰은 앱이 알아서 새로 받습니다. 아래는 1년마다 다시 신청하는 키의 기한입니다.',
+  data_go: '전 종목의 하루 시세를 받습니다. 키 하나를 계속 씁니다. 기한은 신청한 계정의 마이페이지, 활용기간에 나옵니다. 비워 두어도 기한이 지나면 여기에 원인이 표시됩니다.',
   dart: '공시와 실적을 받습니다. 기한이 따로 안내되어 있지 않습니다.', claude: '평일 아침 7시 30분쯤 종목을 평가합니다. Claude 구독 사용량을 씁니다.' };
 function settingsView() {
   const today = kst().slice(0, 10);
@@ -316,7 +316,7 @@ function settingsView() {
         state.tone === 'bad' && h('p', null, h('strong', null, state.text)),
         at && h('p', { class: 'quiet' }, `${state.tone === 'bad' ? '오류가 난 때' : '마지막 성공'} ${when(kst(at))}`),
         h('p', { class: 'quiet' }, HELP[x.id]),
-        keyed && h('label', null, h('span', null, '키 기한 ', left ? h('b', { class: left.tone }, left.text) : h('b', { class: 'warn' }, '날짜를 넣어 주세요')), input));
+        keyed && h('label', null, h('span', null, '키 기한 ', left ? h('b', { class: left.tone }, left.text) : h('b', { class: 'warn' }, '아직 모름')), input));
     }),
     h('h2', null, '계정'), h('p', { class: 'quiet' }, '로그아웃하면 이 기기의 알림도 꺼집니다.'), h('button', { onclick: logout }, '로그아웃')];
 }

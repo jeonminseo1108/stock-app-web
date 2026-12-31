@@ -10,7 +10,7 @@ async function chartImage(charts) {
 }
 
 async function show({ title, body, url, tag, charts }) {
-  const options = { body, tag, icon: './icon.png', data: { url } };
+  const options = { body, tag, icon: './icon.png', badge: './badge.png', data: { url } };
   try {
     if (charts?.length) options.image = await chartImage(charts);
   } catch {

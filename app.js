@@ -3,6 +3,7 @@ import { buyState, dayCount, gain, isOpenDay, lastDay, position } from './positi
 import { priceStalled, summarize } from './stats.js';
 import { average, mergeBars, monthStarts, spread } from './candles.js';
 import { expiry, serviceState } from './status.js';
+import { applyQuote } from './live.js';
 
 const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (id) => document.getElementById(id);
@@ -79,11 +80,37 @@ async function load() {
       ? { value: live.close, t: live.t, at: `${day(kst(live.t))} ${kst(live.t).slice(11)}` }
       : last ? { value: last.close, at: `${day(last.date)} 종가` } : null;
     const base = price?.t ? bars.at(-1)?.close : bars.at(-2)?.close;
-    for (const x of [...items, ...seen]) if (x.code === code) Object.assign(x, { bars, price, change: base ? price.value / base - 1 : null });
+    for (const x of [...items, ...seen]) if (x.code === code) Object.assign(x, { bars, price, minuteAt: live?.t ?? null, change: base ? price.value / base - 1 : null });
   }));
   const scored = sims.map((x) => ({ ...x.recommendations, ...x.state, id: x.rec_id, indexReturn: x.index_return === null ? null : +x.index_return }));
   data = { run, days, seen, top, held, sold, items, scored, cost, services };
   loadedAt = Date.now();
+}
+
+// 앱을 보고 있는 동안 현재가를 받는다. 장이 끝난 뒤에는 오늘 종가를 받는다.
+async function loadPrices() {
+  const now = kst(), today = now.slice(0, 10), time = now.slice(11), openDay = isOpenDay(today, data.days), rows = [...data.items, ...data.seen];
+  const shown = [...data.top, ...data.held, ...data.seen, ...data.items.filter((x) => location.hash === `#rec-${x.id}`)];
+  // shortcut: 한 번에 30종목까지 받는다. Top 5와 살펴본 6개, 보유 19개를 넘으면 나눠 받는다.
+  const codes = [...new Set(shown.map((x) => x.code))].slice(0, 30);
+  if (!openDay || time < '09:00' || !codes.length) return;
+  const from = data;
+  const { data: quotes, error } = await db.functions.invoke('price', { body: { codes }, headers: { 'x-region': 'ap-northeast-2' }, timeout: 15000 });
+  if (data !== from) return; // 그사이 새로 불러왔거나 로그아웃했다
+  data.priceError = error ? (await error.context?.json?.().catch(() => null))?.error ?? '서버에 접속하지 못했습니다.' : null;
+  for (const q of quotes ?? []) for (const x of rows) if (x.code === q.code) applyQuote(x, q, today, time, openDay);
+}
+// 읽거나 입력하는 화면은 다시 그리지 않는다.
+async function updatePrices() {
+  await loadPrices();
+  if (!data || $('dialog').open) return;
+  if (!['#score', '#settings'].includes(location.hash)) {
+    const open = [...document.querySelectorAll('#view details')].map((d) => d.open), y = scrollY;
+    render();
+    document.querySelectorAll('#view details').forEach((d, i) => { d.open = open[i] ?? false; });
+    scrollTo(0, y);
+  }
+  await notices();
 }
 
 // ---------- 그림 ----------
@@ -155,7 +182,8 @@ function outlookView(run) {
       h('p', null, p.text), source(p.source))))));
 }
 
-const priceTag = (x) => h('span', { class: 'tag' }, h('b', null, x.price ? won(x.price.value) : '시세 없음'), x.change !== null && x.change !== undefined && h('span', { class: tone(x.change) }, pct(x.change)));
+const priceTag = (x) => h('span', { class: 'tag' }, h('b', null, x.price ? won(x.price.value) : '시세 없음'), x.change !== null && x.change !== undefined && h('span', { class: tone(x.change) }, pct(x.change)),
+  x.price && h('small', { class: x.price.live && 'live' }, x.price.at));
 // 계획을 한눈에: 얼마에 사서, 얼마를 기대하고, 얼마까지 잃을 수 있는지. 비율은 살 구간의 윗값 기준이다.
 const planStrip = (p) => h('dl', { class: 'strip' },
   h('div', null, h('dt', null, '살 가격'), h('dd', null, `${p.buyLow === null ? '' : `${p.buyLow.toLocaleString('ko-KR')}~`}${p.buyHigh.toLocaleString('ko-KR')}`)),
@@ -172,7 +200,7 @@ function topView() {
         h('span', { class: 'title' }, h('b', { class: 'rank' }, x.now.rank), h('span', { class: 'name' }, x.name, h('small', null, `${x.now.score}점, ${horizon(x)}, ${n === 1 ? '새 추천' : `추천 ${n}일째`}`)), priceTag(x)),
         stockChart(x, p), planStrip(p),
         h('p', null, lead(x.now.opinion.reasons[0])),
-        h('p', { class: 'quiet' }, `살 시간 ${p.buyFrom}~${p.buyTo}${x.price ? `. ${STATE[buyState(x.price.value, p)]} (${x.price.at})` : ''}`));
+        h('p', { class: 'quiet' }, `살 시간 ${p.buyFrom}~${p.buyTo}${x.price ? `. ${x.price.at} 기준 ${STATE[buyState(x.price.value, p)]}` : ''}`));
     }),
     seen.length > 0 && [h('h2', { class: 'lead' }, `함께 살펴본 종목 ${seen.length}개`), h('p', { class: 'quiet' }, '60점에 못 미쳐 추천하지 않았습니다. 가격은 산다면 참고할 값입니다. 누르면 자세한 이유가 나옵니다.'),
       seen.map((x) => h('a', { class: 'stock', href: `#see-${x.code}` },
@@ -183,7 +211,7 @@ function topView() {
 function seenView(code) {
   const x = data.seen.find((r) => r.code === code);
   if (!x) return [h('h1', null, '종목을 찾을 수 없습니다'), h('p', null, h('a', { href: '#top' }, '오늘 화면으로 돌아가기'))];
-  return [h('div', { class: 'title' }, h('h1', { class: 'name' }, x.name, h('small', null, x.price?.at ?? '')), priceTag(x)),
+  return [h('div', { class: 'title' }, h('h1', { class: 'name' }, x.name), priceTag(x)),
     h('p', null, h('strong', null, '추천이 아닙니다. '), '아래 가격은 산다면 참고할 값이고, 이 종목은 알림과 모의투자 채점에서 빠집니다.'), stockChart(x, x.opinion.plan, { big: true }),
     x.opinion.plan && [planStrip(x.opinion.plan), planRows(x.opinion.plan)], opinionView(x.opinion)];
 }
@@ -226,7 +254,7 @@ function detailView(id) {
   const holding = x.pos.qty > 0, v = holding ? x.bought ?? x.now : x.now;
   const profit = holding && x.price && gain(x.pos.qty, x.pos.avgPrice, x.price.value, x.cost);
   const buyable = !holding && data.top.includes(x);
-  return [h('div', { class: 'title' }, h('h1', { class: 'name' }, x.name, h('small', null, x.price?.at ?? '')), priceTag(x)),
+  return [h('div', { class: 'title' }, h('h1', { class: 'name' }, x.name), priceTag(x)),
     h('p', { class: 'quiet' }, holding ? `${x.pos.qty}주 보유, 평균 ${won(x.pos.avgPrice)}` :
       buyable ? `${rankText(x)}, 추천 ${dayCount(x.first_date, x.now.trade_date, data.days)}일째, 예상 보유 ${horizon(x)}` : '지금은 Top 5에 없는 추천입니다.'),
     holding && x.now.action === 'sell' && h('div', { class: 'alert' }, h('strong', null, `${day(x.now.trade_date)} 매도 의견`), list(x.now.opinion.reasons)),
@@ -344,9 +372,10 @@ async function notices() {
     if (serviceState(x).tone === 'bad') out.push(h('p', null, `${x.name}에 문제가 있습니다.`, h('a', { href: '#settings' }, '원인 보기')));
     else if (left && left.tone !== 'ok') out.push(h('p', null, `${x.name} 키 기한이 ${left.text === '오늘까지' ? '오늘까지입니다' : left.text.replace('남음', '남았습니다').replace('지남', '지났습니다')}.`, h('a', { href: '#settings' }, '확인')));
   }
-  const times = [...data.top, ...data.held].map((x) => x.price?.t ?? null), latest = times.filter(Boolean).sort().at(-1);
+  const times = [...data.top, ...data.held].map((x) => x.minuteAt), latest = times.filter(Boolean).sort().at(-1);
   if (isOpenDay(today, data.days) && priceStalled(times, time, Date.now()))
-    out.push(h('p', null, latest ? `시세가 멈췄습니다. 마지막 시세 ${day(kst(latest))} ${kst(latest).slice(11)}` : '장중 시세가 아직 들어오지 않았습니다.'));
+    out.push(h('p', null, latest ? `가격 알림이 멈췄습니다. 마지막 확인 ${day(kst(latest))} ${kst(latest).slice(11)}` : '가격 알림이 아직 시작되지 않았습니다.'));
+  if (data.priceError) out.push(h('p', null, `현재가를 받지 못했습니다. ${data.priceError}`, h('button', { onclick: updatePrices }, '다시 받기')));
   if (!(await subscription().catch(() => null))) out.push(h('p', null, '알림이 꺼져 있음', h('button', { onclick: enablePush }, '알림 켜기')));
   $('notices').replaceChildren(...out);
 }
@@ -442,7 +471,7 @@ function loginView() {
   const email = h('input', { type: 'email', name: 'email', autocomplete: 'username', required: true });
   const password = h('input', { type: 'password', name: 'password', autocomplete: 'current-password', required: true });
   const error = h('p', { class: 'error', role: 'alert' }), button = h('button', { class: 'primary' }, '로그인');
-  $('view').replaceChildren(h('div', { class: 'head' }, h('h1', null, '주식 추천')), h('form', { onsubmit: async (e) => {
+  $('view').replaceChildren(h('div', { class: 'head' }, h('h1', { class: 'brand' }, h('img', { src: 'icon.png', alt: '', width: 56, height: 56 }), 'Riceant')), h('form', { onsubmit: async (e) => {
     e.preventDefault();
     button.disabled = true;
     error.textContent = '';
@@ -474,6 +503,7 @@ async function refresh() {
     await load();
     render();
     await notices();
+    updatePrices().catch(() => {}); // 저장된 가격을 먼저 보여주고 현재가로 바꾼다
   } catch (e) {
     if (data) return toast(`새로 불러오지 못했습니다. ${reason(e)}`);
     $('view').replaceChildren(h('h1', null, '불러오지 못했습니다'), h('p', null, reason(e)), h('button', { onclick: refresh }, '다시 불러오기'));
@@ -482,6 +512,7 @@ async function refresh() {
 
 addEventListener('hashchange', () => { if (data) { render(); scrollTo(0, 0); $('view').focus({ preventScroll: true }); } });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && data && !$('dialog').open && Date.now() - loadedAt > 60e3) refresh(); });
+setInterval(() => { if (!document.hidden && data && kst().slice(11) <= '15:31') updatePrices().catch(() => {}); }, 30e3);
 await refresh();
 // 이미 켜 둔 기기는 서버 기록이 지워졌어도 다시 등록해 둔다.
 if (data) subscription().then((sub) => sub && savePush(sub)).catch(() => {});

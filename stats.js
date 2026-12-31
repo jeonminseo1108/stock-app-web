@@ -43,3 +43,16 @@ export function assumed(bars, date, plan, r, sameDay = false) {
   const net = (value * (1 - r.slip) * (1 - r.fee - r.sellTax)) / (price * (1 + r.slip) * (1 + r.fee)) - 1;
   return { date, price, value, days, net, exit };
 }
+
+export const recentFrom = (today) => new Date(Date.parse(today) - 14 * 86400e3).toISOString().slice(0, 10);
+// 성적의 참고 목록: 최근 2주 동안 추천했지만 사지 않은 종목. past는 지난 날로 돌아가 뽑아 본 종목이다.
+export function watchList(items, past, cost, today) {
+  const since = recentFrom(today), bought = new Set(items.filter((x) => x.trades.length).map((x) => x.code));
+  return [
+    ...items.filter((x) => x.versions.at(-1)?.action === 'buy').map((x) => {
+      const { plan, opinion } = x.versions.at(-1);
+      return { x, plan, from: x.first_date, a: assumed(x.bars ?? [], opinion.dataDate, plan, x.cost) };
+    }),
+    ...past.map((x) => ({ x, plan: x.plan, from: x.trade_date, a: assumed(x.bars ?? [], x.trade_date, x.plan, cost[x.market], true) })),
+  ].filter(({ x, from, a }) => a && !a.skipped && !x.dismissed && from >= since && !bought.has(x.code)).sort((p, q) => (p.from < q.from ? 1 : p.from > q.from ? -1 : 0));
+}

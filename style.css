@@ -140,3 +140,6 @@ figcaption { display: flex; flex-wrap: wrap; gap: .1rem .9rem; font-size: .875re
 .news { margin: 1rem 0; padding: .9rem 1rem; border: 1px solid var(--line); border-radius: .7rem; } .news h3 { margin: 0 0 .4rem; display: flex; justify-content: space-between; gap: 1rem; } .news small { font-weight: 400; color: var(--muted); }
 .news.fresh { border: .2rem solid var(--lamp); background: #fff8e0; } .news s { color: var(--muted); }
 dd.changed { background: var(--lamp); border-radius: .3rem; padding: 0 .4rem; justify-self: start; }
+.watch { list-style: none; margin: 0 0 1.5rem; padding: 0 0 0 1rem; background: var(--surface); border-radius: .9rem; } .watch li { display: flex; align-items: flex-start; margin: 0; } .watch li + li { border-top: 1px solid var(--line); }
+.watch details { flex: 1; min-width: 0; border: 0; } .watch summary { min-height: 4rem; } .watch small { display: block; font-weight: 400; color: var(--muted); } .watch .result { text-align: right; white-space: nowrap; }
+.remove { min-height: 4rem; width: 3rem; padding: 0; border: 0; background: none; font-size: 1.5rem; font-weight: 400; color: var(--muted); }

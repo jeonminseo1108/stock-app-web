@@ -1,0 +1,3 @@
+// 공개해도 되는 값만 둔다.
+export const SUPABASE_URL = '';
+export const VAPID_PUBLIC_KEY = 'BMWdfy-O3gE2NMWa0fLquAKWTNUfB7FShVauWFqZjDN16O6ahCed3qN2WdY5UvUII1H7tDsEMuJXVvw3ezQdzVc';

@@ -1,6 +1,7 @@
 import { SUPABASE_KEY, SUPABASE_URL, VAPID_PUBLIC_KEY } from './config.js';
 import { scalePoints } from './chart.js';
 import { buyState, dayCount, gain, isOpenDay, lastDay, position } from './position.js';
+import { priceStalled, summarize } from './stats.js';
 
 const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (id) => document.getElementById(id);
@@ -34,18 +35,20 @@ async function get(query) {
 // ---------- 불러오기 ----------
 async function load() {
   // shortcut: 매매 기록은 1000건까지 읽는다. 그보다 많아지면 나눠 읽는다.
-  const [runs, trades, holidays, rates] = await Promise.all([
+  const [runs, trades, holidays, rates, sims] = await Promise.all([
     get(db.from('runs').select('*').not('finished_at', 'is', null).order('trade_date', { ascending: false }).limit(1)),
     get(db.from('trades').select('*').order('traded_at')),
     get(db.from('market_holidays').select('date')),
     get(db.from('cost_rates').select('*').lte('from_date', kst().slice(0, 10)).order('from_date')),
+    // shortcut: 최근 추천 1000건까지 채점에 넣는다.
+    get(db.from('sim_trades').select('*, recommendations(name,market,horizon,first_date)').order('rec_id', { ascending: false })),
   ]);
   const traded = [...new Set(trades.map((t) => t.rec_id))];
   const recs = await get(db.from('recommendations').select('*, rec_versions(*)')
     .or(`status.eq.active${traded.length ? `,id.in.(${traded})` : ''}`));
   const days = new Set(holidays.map((x) => x.date));
   // shortcut: 지난 손익에도 지금 비용률을 쓴다. 비용률이 바뀌면 판 날짜의 값으로 고친다.
-  const cost = Object.fromEntries(rates.map((r) => [r.market, { fee: +r.fee, sellTax: +r.sell_tax }]));
+  const cost = Object.fromEntries(rates.map((r) => [r.market, { fee: +r.fee, sellTax: +r.sell_tax, slip: +r.slip }]));
   const run = runs[0] ?? null;
   const items = recs.map((r) => {
     const versions = r.rec_versions.sort((a, b) => (a.trade_date < b.trade_date ? 1 : -1));
@@ -72,7 +75,8 @@ async function load() {
       : last ? { value: last.close, at: `${day(last.date)} 종가` } : null;
     for (const x of items) if (x.code === code) Object.assign(x, { closes: bars.map((b) => b.close), price });
   }));
-  data = { run, days, top, held, sold, items };
+  const scored = sims.map((x) => ({ ...x.recommendations, ...x.state, id: x.rec_id, indexReturn: x.index_return === null ? null : +x.index_return }));
+  data = { run, days, top, held, sold, items, scored, cost };
   loadedAt = Date.now();
 }
 
@@ -186,9 +190,49 @@ function holdView() {
     held.length + sold.length > 0 && h('p', { class: 'quiet' }, '손익은 수수료와 세금을 뺀 추정값이라 증권사 앱과 조금 다를 수 있습니다.')];
 }
 
-const scoreView = () => [h('div', { class: 'head' }, h('h1', null, '성적')),
-  h('p', { class: 'quiet' }, '추천이 실제로 맞았는지 모의투자로 채점한 결과가 여기에 쌓입니다. 아직 채점한 추천이 없습니다.'),
-  h('h2', null, '계정'), h('p', { class: 'quiet' }, '로그아웃하면 이 기기의 알림도 꺼집니다.'), h('button', { onclick: logout }, '로그아웃')];
+const pct = (n, unit = '%') => (n === null ? '아직 없음' : `${n > 0 ? '+' : ''}${(n * 100).toFixed(1)}${unit}`);
+const share = (n) => (n === null ? '아직 없음' : `${Math.round(n * 100)}%`);
+const EXIT = { target: '목표가에 닿아서', stop: '손절가에 닿아서', time: '보유 기간이 끝나서', signal: '매도 의견이 나와서' };
+const SIM = { waiting: '사기 전', open: '모의 보유 중', unfilled: '미체결', frozen: '채점 제외' };
+const WHY = { waiting: '살 시간과 가격에 들어오기를 기다립니다.', unfilled: '살 시간과 가격에 들어온 적이 없이 추천이 끝났습니다.', frozen: '액면분할처럼 가격이 크게 조정되어 채점을 멈췄습니다.' };
+const when = (t) => `${day(t)} ${t.slice(11, 16)}`;
+
+function simRow(x) {
+  const done = x.status === 'closed';
+  return h('details', null,
+    h('summary', null, h('span', null, x.name), h('span', { class: done ? tone(x.netReturn) : 'quiet' }, done ? pct(x.netReturn) : SIM[x.status])),
+    h('p', { class: 'quiet' }, `${day(x.first_date)} 추천`),
+    x.entry && h('p', null, `${when(x.entry.t)}, ${won(x.entry.price)}에 산 것으로 계산`),
+    done && h('p', null, `${when(x.exit.t)}, ${EXIT[x.exit.reason]} ${won(x.exit.price)}에 판 것으로 계산`),
+    done && h('p', null, x.indexReturn === null ? '지수 수익률은 다음 거래일 이후에 채워집니다.' : `같은 기간 ${x.market === 'KOSPI' ? '코스피' : '코스닥'} ${pct(x.indexReturn)}`),
+    WHY[x.status] && h('p', null, WHY[x.status]),
+    x.missing?.length > 0 && h('p', { class: 'quiet' }, `데이터 누락: ${x.missing.map(day).join(', ')}. 실제와 다를 수 있습니다.`));
+}
+
+function scoreBlock(title, sims) {
+  const r = summarize(sims);
+  const more = [r.open && `모의 보유 중 ${r.open}건`, r.waiting && `사기 전 ${r.waiting}건`, r.frozen && `가격 조정으로 제외 ${r.frozen}건`, r.missing && `데이터 누락 ${r.missing}건`].filter(Boolean);
+  return [h('h2', null, title),
+    !r.enough && h('p', null, h('strong', null, '표본 부족'), ` 끝난 추천이 ${r.closed}건입니다. 30건은 넘어야 믿을 만합니다.`),
+    r.closed + r.unfilled > 0 && h('dl', null,
+      h('dt', null, '평균 수익률'), h('dd', { class: tone(r.avgNet) }, pct(r.avgNet)),
+      h('dt', null, '지수와 차이'), h('dd', { class: tone(r.avgExcess) }, pct(r.avgExcess, '%p'), r.compared > 0 && r.compared < r.closed && ` (${r.compared}건 기준)`),
+      h('dt', null, '이익 난 비율'), h('dd', null, share(r.winRate)),
+      h('dt', null, '가장 큰 손실'), h('dd', { class: tone(r.worst) }, pct(r.worst)),
+      h('dt', null, '미체결 비율'), h('dd', null, share(r.unfilledRate))),
+    more.length > 0 && h('p', { class: 'quiet' }, more.join(', ')),
+    sims.map(simRow)];
+}
+
+function scoreView() {
+  const { scored, cost } = data, c = cost.KOSPI;
+  return [h('div', { class: 'head' }, h('h1', null, '성적')),
+    h('p', { class: 'quiet' }, '산 것과 관계없이 모든 추천을 모의투자로 채점합니다. 내 실제 손익은 보유 화면에 있습니다.'),
+    !scored.length && h('p', { class: 'quiet' }, '아직 채점한 추천이 없습니다. 추천이 나온 날 장이 끝나면 채워집니다.'),
+    scored.length > 0 && [scoreBlock('1~2주 추천', scored.filter((x) => x.horizon === 'short')), scoreBlock('1~3개월 추천', scored.filter((x) => x.horizon === 'long'))],
+    c && h('p', { class: 'quiet note' }, `수익률은 살 때와 팔 때 수수료 ${+(c.fee * 100).toFixed(4)}%씩, 매도세 ${+(c.sellTax * 100).toFixed(4)}%, 체결 오차 ${+(c.slip * 100).toFixed(4)}%씩을 뺀 값입니다. 과거 성적이 앞으로의 수익을 보장하지 않습니다.`),
+    h('h2', null, '계정'), h('p', { class: 'quiet' }, '로그아웃하면 이 기기의 알림도 꺼집니다.'), h('button', { onclick: logout }, '로그아웃')];
+}
 
 function render() {
   const hash = location.hash.slice(1) || 'top', rec = hash.match(/^rec-(\d+)$/);
@@ -202,9 +246,9 @@ function render() {
 async function notices() {
   const out = [], now = kst(), today = now.slice(0, 10), time = now.slice(11);
   if (data.run && data.run.trade_date !== today) out.push(h('p', null, `지난 분석 · ${day(data.run.trade_date)}`));
-  const latest = [...data.top, ...data.held].map((x) => x.price?.t).filter(Boolean).sort().at(-1);
-  if (latest && isOpenDay(today, data.days) && time >= '09:20' && time <= '15:30' && Date.now() - new Date(latest) > 15 * 60e3)
-    out.push(h('p', null, `시세가 멈췄습니다. 마지막 시세 ${day(kst(latest))} ${kst(latest).slice(11)}`));
+  const times = [...data.top, ...data.held].map((x) => x.price?.t ?? null), latest = times.filter(Boolean).sort().at(-1);
+  if (isOpenDay(today, data.days) && priceStalled(times, time, Date.now()))
+    out.push(h('p', null, latest ? `시세가 멈췄습니다. 마지막 시세 ${day(kst(latest))} ${kst(latest).slice(11)}` : '장중 시세가 아직 들어오지 않았습니다.'));
   if (!(await subscription().catch(() => null))) out.push(h('p', null, '알림이 꺼져 있음', h('button', { onclick: enablePush }, '알림 켜기')));
   $('notices').replaceChildren(...out);
 }

@@ -62,3 +62,10 @@ input { font: inherit; width: 100%; min-height: 3rem; padding: 0 .75rem; border:
 dialog { width: min(26rem, calc(100vw - 2rem)); border: 0; border-radius: .75rem; padding: 1.25rem; color: var(--ink); }
 dialog::backdrop { background: rgb(23 33 43 / .5); }
 dialog h2 { margin-top: 0; }
+details { border-top: 1px solid var(--line); }
+summary { display: flex; justify-content: space-between; align-items: center; gap: 1rem; min-height: 3rem; cursor: pointer; }
+summary::after { content: ''; order: -1; width: .45rem; height: .45rem; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+summary > :first-child { flex: 1; }
+details[open] > summary::after { transform: rotate(45deg); }
+details > :last-child:not(summary) { margin-bottom: 1rem; }
+.note { margin-top: 1.5rem; }

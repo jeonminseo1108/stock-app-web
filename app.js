@@ -410,7 +410,7 @@ function settingsView() {
         keyed && h('label', null, h('span', null, '키 기한 ', left ? h('b', { class: left.tone }, left.text) : h('b', { class: 'warn' }, '아직 모름')), input));
     }),
     h('h2', null, '계정'), h('p', { class: 'quiet' }, '로그아웃하면 이 기기의 알림도 꺼집니다.'), h('button', { onclick: logout }, '로그아웃'),
-    h('h2', null, '앱 정보'), h('p', null, `Riceant ${VERSION}`)];
+    h('h2', null, '앱 정보'), h('p', null, `Riceant ${VERSION}`), h('p', null, h('a', { href: 'Riceant.apk', download: 'Riceant.apk' }, '안드로이드 설치 파일 받기 (APK)'))];
 }
 
 function render() {

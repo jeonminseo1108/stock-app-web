@@ -385,6 +385,7 @@ function scoreView() {
 }
 
 // ---------- 설정 ----------
+const VERSION = 'ver0'; // 새 버전을 낼 때 git 태그와 함께 올린다
 const HELP = { kis: '가격과 수급을 받습니다. 하루짜리 접속 토큰은 앱이 알아서 새로 받습니다. 아래는 1년마다 다시 신청하는 키의 기한입니다.',
   data_go: '전 종목의 하루 시세를 받습니다. 키 하나를 계속 씁니다. 기한은 신청한 계정의 마이페이지, 활용기간에 나옵니다. 비워 두어도 기한이 지나면 여기에 원인이 표시됩니다.',
   dart: '공시와 실적을 받습니다. 기한이 따로 안내되어 있지 않습니다.', claude: '평일 아침 7시 30분쯤 종목을 평가합니다. Claude 구독 사용량을 씁니다.' };
@@ -408,7 +409,8 @@ function settingsView() {
         h('p', { class: 'quiet' }, HELP[x.id]),
         keyed && h('label', null, h('span', null, '키 기한 ', left ? h('b', { class: left.tone }, left.text) : h('b', { class: 'warn' }, '아직 모름')), input));
     }),
-    h('h2', null, '계정'), h('p', { class: 'quiet' }, '로그아웃하면 이 기기의 알림도 꺼집니다.'), h('button', { onclick: logout }, '로그아웃')];
+    h('h2', null, '계정'), h('p', { class: 'quiet' }, '로그아웃하면 이 기기의 알림도 꺼집니다.'), h('button', { onclick: logout }, '로그아웃'),
+    h('h2', null, '앱 정보'), h('p', null, `Riceant ${VERSION}`)];
 }
 
 function render() {

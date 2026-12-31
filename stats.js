@@ -25,11 +25,12 @@ export function priceStalled(times, time, now) {
   return now - Math.max(...times.map((t) => (t ? new Date(t).getTime() : 0))) > 15 * 60e3;
 }
 
-// 추천 전날 종가(date)에 바로 샀다고 가정한 결과. 하루 봉만 보므로 같은 날 둘 다 닿으면 손절로 본다.
-export function assumed(bars, date, plan, r) {
+// date의 종가(atOpen이면 장 시작 가격)에 샀다고 가정한 결과. 하루 봉만 보므로 같은 날 둘 다 닿으면 손절로 본다.
+export function assumed(bars, date, plan, r, atOpen = false) {
   const at = bars.findIndex((b) => b.date === date);
   if (at < 0) return null;
-  const price = bars[at].close, after = bars.slice(at + 1, at + 1 + plan.maxDays);
+  const price = atOpen ? bars[at].open : bars[at].close, start = atOpen ? at : at + 1, after = bars.slice(start, start + plan.maxDays);
+  if (atOpen && price > plan.skipAbove) return { date, price, value: price, days: 0, net: 0, exit: null, skipped: true };
   let value = price, exit = null, days = 0;
   for (const b of after) {
     days++;

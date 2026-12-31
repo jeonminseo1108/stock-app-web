@@ -136,6 +136,9 @@ function stockChart(x, plan, { big, bought } = {}) {
 
 // ---------- 화면 ----------
 const priceLine = (x) => (x.price ? `${won(x.price.value)} (${x.price.at})` : '시세 없음');
+// 긴 설명은 첫 문장이 핵심이다. 굵게 보여 훑어볼 수 있게 한다.
+const lead = (t) => t.split(/(?<=\.)\s/)[0];
+const points = (items) => h('ul', { class: 'reasons' }, items.map((t) => h('li', null, h('b', null, lead(t)), t.slice(lead(t).length))));
 const list = (items) => h('ul', null, items.map((t) => h('li', null, t)));
 const horizon = (x) => (x.horizon === 'long' ? '1~3개월' : '1~2주');
 const rankText = (x) => (x.before?.rank && x.before.rank !== x.now.rank ? `${x.before.rank}위 → ${x.now.rank}위` : `${x.now.rank}위`);
@@ -168,20 +171,21 @@ function topView() {
       return h('a', { class: 'stock pick', href: `#rec-${x.id}` },
         h('span', { class: 'title' }, h('b', { class: 'rank' }, x.now.rank), h('span', { class: 'name' }, x.name, h('small', null, `${x.now.score}점, ${horizon(x)}, ${n === 1 ? '새 추천' : `추천 ${n}일째`}`)), priceTag(x)),
         stockChart(x, p), planStrip(p),
-        h('p', null, x.now.opinion.reasons[0]),
+        h('p', null, lead(x.now.opinion.reasons[0])),
         h('p', { class: 'quiet' }, `살 시간 ${p.buyFrom}~${p.buyTo}${x.price ? `. ${STATE[buyState(x.price.value, p)]} (${x.price.at})` : ''}`));
     }),
-    seen.length > 0 && [h('h2', { class: 'lead' }, `함께 살펴본 종목 ${seen.length}개`), h('p', { class: 'quiet' }, '60점에 못 미쳐 추천하지 않았습니다. 누르면 큰 그래프와 이유가 나옵니다.'),
+    seen.length > 0 && [h('h2', { class: 'lead' }, `함께 살펴본 종목 ${seen.length}개`), h('p', { class: 'quiet' }, '60점에 못 미쳐 추천하지 않았습니다. 가격은 산다면 참고할 값입니다. 누르면 자세한 이유가 나옵니다.'),
       seen.map((x) => h('a', { class: 'stock', href: `#see-${x.code}` },
         h('span', { class: 'title' }, h('span', { class: 'name' }, x.name, h('small', null, `${x.score}점, ${Math.max(0, 60 - x.score)}점 모자람`)), priceTag(x)),
-        stockChart(x), h('p', null, h('b', null, '걸리는 점 '), x.opinion.counter[0])))]];
+        stockChart(x, x.opinion.plan), x.opinion.plan && planStrip(x.opinion.plan), h('p', null, h('b', null, '걸리는 점 '), lead(x.opinion.counter[0]))))]];
 }
 
 function seenView(code) {
   const x = data.seen.find((r) => r.code === code);
   if (!x) return [h('h1', null, '종목을 찾을 수 없습니다'), h('p', null, h('a', { href: '#top' }, '오늘 화면으로 돌아가기'))];
   return [h('div', { class: 'title' }, h('h1', { class: 'name' }, x.name, h('small', null, x.price?.at ?? '')), priceTag(x)),
-    h('p', null, h('strong', null, '추천이 아닙니다. '), '살 가격과 목표가는 추천할 때만 정합니다.'), stockChart(x, null, { big: true }), opinionView(x.opinion)];
+    h('p', null, h('strong', null, '추천이 아닙니다. '), '아래 가격은 산다면 참고할 값이고, 이 종목은 알림과 모의투자 채점에서 빠집니다.'), stockChart(x, x.opinion.plan, { big: true }),
+    x.opinion.plan && [planStrip(x.opinion.plan), planRows(x.opinion.plan)], opinionView(x.opinion)];
 }
 
 const source = (x) => x?.url?.startsWith('https://') && h('p', { class: 'src' }, h('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer' }, x.title), x.date && ` (${day(x.date)})`);
@@ -196,9 +200,9 @@ function scoreBars(scores) {
 }
 
 function opinionView(o) {
-  return [o.scores && scoreBars(o.scores), h('h3', null, '이렇게 본 이유'), list(o.reasons),
+  return [o.scores && scoreBars(o.scores), h('h3', null, '이렇게 본 이유'), points(o.reasons),
     o.outlook && [h('h3', null, '앞으로의 전망'), h('p', null, o.outlook)],
-    h('h3', null, '반대로 볼 이유'), list(o.counter),
+    h('h3', null, '반대로 볼 이유'), points(o.counter),
     o.invalidation?.length > 0 && [h('h3', null, '판단이 바뀌는 조건'), list(o.invalidation)],
     h('h3', null, '출처'), o.sources.map(source),
     h('p', { class: 'quiet' }, `${day(o.dataDate)}까지의 데이터로 판단했습니다.`)];

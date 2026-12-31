@@ -125,3 +125,4 @@ figcaption { display: flex; flex-wrap: wrap; gap: .1rem .9rem; font-size: .875re
 .service label { margin-top: .75rem; }
 .state.ok { color: #10715f; } .state.bad, b.bad { color: var(--up); } .state.idle { color: var(--muted); } b.warn { color: #8a5a00; }
 #notices a { color: inherit; font-weight: 600; min-height: 2.75rem; display: inline-flex; align-items: center; white-space: nowrap; }
+.reasons { padding-left: 0; list-style: none; } .reasons li { padding: .7rem 0; border-top: 1px solid var(--line); } .reasons li + li { margin-top: 0; } .reasons b { display: block; }

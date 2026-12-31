@@ -24,3 +24,20 @@ export function priceStalled(times, time, now) {
   if (!times.length || time < '09:20' || time > '15:30') return false;
   return now - Math.max(...times.map((t) => (t ? new Date(t).getTime() : 0))) > 15 * 60e3;
 }
+
+// 추천 전날 종가(date)에 바로 샀다고 가정한 결과. 하루 봉만 보므로 같은 날 둘 다 닿으면 손절로 본다.
+export function assumed(bars, date, plan, r) {
+  const at = bars.findIndex((b) => b.date === date);
+  if (at < 0) return null;
+  const price = bars[at].close, after = bars.slice(at + 1, at + 1 + plan.maxDays);
+  let value = price, exit = null, days = 0;
+  for (const b of after) {
+    days++;
+    const reason = b.low <= plan.stop ? 'stop' : b.high >= plan.target ? 'target' : days === plan.maxDays ? 'time' : null;
+    value = reason === 'stop' ? Math.min(b.open, plan.stop) : reason === 'target' ? plan.target : b.close;
+    if (reason) { exit = { date: b.date, reason }; break; }
+  }
+  // 채점(costs.ts의 netReturn)과 같은 비용
+  const net = days ? (value * (1 - r.slip) * (1 - r.fee - r.sellTax)) / (price * (1 + r.slip) * (1 + r.fee)) - 1 : 0;
+  return { date, price, value, days, net, exit };
+}

@@ -102,6 +102,7 @@ svg.candles { display: block; width: 100%; height: auto; margin: .5rem 0 .25rem;
 .candles .rise line, .candles .rise rect { stroke: var(--up); fill: var(--up); } .candles .fall line, .candles .fall rect { stroke: var(--down); fill: var(--down); }
 .candles g line { stroke-width: 1; } .candles g rect { stroke-width: 0; } .candles g .volume { opacity: .38; }
 .candles .mean { fill: none; stroke: #d68a00; stroke-width: 1.6; stroke-linejoin: round; }
+.candles .buy { fill: var(--zone); }
 .candles .now { fill: var(--lamp); stroke: var(--ink); stroke-width: 1.8; }
 .candles .gain { fill: #fbe9e9; } .candles .loss { fill: #e7edfa; } .candles .zone { fill: var(--zone-soft); }
 .candles .l-up { stroke: var(--up); } .candles .l-down { stroke: var(--down); } .candles .l-buy { stroke: var(--zone); }
@@ -129,3 +130,4 @@ figcaption { display: flex; flex-wrap: wrap; gap: .1rem .9rem; font-size: .875re
 .state.ok { color: #10715f; } .state.bad, b.bad { color: var(--up); } .state.idle { color: var(--muted); } b.warn { color: #8a5a00; }
 #notices a { color: inherit; font-weight: 600; min-height: 2.75rem; display: inline-flex; align-items: center; white-space: nowrap; }
 .reasons { padding-left: 0; list-style: none; } .reasons li { padding: .7rem 0; border-top: 1px solid var(--line); } .reasons li + li { margin-top: 0; } .reasons b { display: block; }
+.strip.even > div:first-child { flex: 1; }

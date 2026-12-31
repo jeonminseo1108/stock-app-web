@@ -1,6 +1,6 @@
 import { SUPABASE_KEY, SUPABASE_URL, VAPID_PUBLIC_KEY } from './config.js';
 import { buyState, dayCount, gain, isOpenDay, lastDay, position } from './position.js';
-import { priceStalled, summarize } from './stats.js';
+import { assumed, priceStalled, summarize } from './stats.js';
 import { average, mergeBars, monthStarts, spread } from './candles.js';
 import { expiry, serviceState } from './status.js';
 import { applyQuote } from './live.js';
@@ -46,9 +46,11 @@ async function load() {
     get(db.from('sim_trades').select('*, recommendations(name,market,horizon,first_date)').order('rec_id', { ascending: false })),
     get(db.from('services').select('*')),
   ]);
+  const since = kst(Date.now() - 95 * 86400e3).slice(0, 10);
   const traded = [...new Set(trades.map((t) => t.rec_id))];
   const recs = await get(db.from('recommendations').select('*, rec_versions(*)')
-    .or(`status.eq.active${traded.length ? `,id.in.(${traded})` : ''}`));
+    // 성적 화면이 Top 5에서 빠진 추천도 따라가도록 최근 석 달 추천을 함께 읽는다.
+    .or(`status.eq.active,first_date.gte.${since}${traded.length ? `,id.in.(${traded})` : ''}`));
   const days = new Set(holidays.map((x) => x.date));
   // shortcut: 지난 손익에도 지금 비용률을 쓴다. 비용률이 바뀌면 판 날짜의 값으로 고친다.
   const cost = Object.fromEntries(rates.map((r) => [r.market, { fee: +r.fee, sellTax: +r.sell_tax, slip: +r.slip }]));
@@ -66,9 +68,10 @@ async function load() {
     x.now?.trade_date === run?.trade_date && x.now?.action === 'buy' && x.now.rank).sort((a, b) => a.now.rank - b.now.rank);
   const sold = items.filter((x) => x.trades.length && !x.pos.qty);
 
-  const since = kst(Date.now() - 95 * 86400e3).slice(0, 10);
+  // shortcut: 가정 성적은 최근 추천 10개만 보여준다. 더 필요하면 나눠 불러온다.
+  const recent = items.filter((x) => x.versions.at(-1)?.action === 'buy').sort((a, b) => b.id - a.id).slice(0, 10);
   const seen = (run?.reviewed ?? []).map((x) => ({ ...x, name: x.name ?? x.code, seen: true }));
-  await Promise.all([...new Set([...top, ...held, ...sold, ...seen].map((x) => x.code))].map(async (code) => {
+  await Promise.all([...new Set([...top, ...held, ...sold, ...seen, ...recent].map((x) => x.code))].map(async (code) => {
     const [daily, minute, packet] = await Promise.all([
       get(db.from('daily_bars').select('date,open,high,low,close,volume').eq('code', code).gte('date', since).order('date')),
       get(db.from('minute_bars').select('t,close').eq('code', code).order('t', { ascending: false }).limit(1)),
@@ -83,14 +86,14 @@ async function load() {
     for (const x of [...items, ...seen]) if (x.code === code) Object.assign(x, { bars, price, minuteAt: live?.t ?? null, prevClose: base, change: base ? price.value / base - 1 : null });
   }));
   const scored = sims.map((x) => ({ ...x.recommendations, ...x.state, id: x.rec_id, indexReturn: x.index_return === null ? null : +x.index_return }));
-  data = { run, days, seen, top, held, sold, items, scored, cost, services };
+  data = { run, days, seen, recent, top, held, sold, items, scored, cost, services };
   loadedAt = Date.now();
 }
 
 // 앱을 보고 있는 동안 현재가를 받는다. 장이 끝난 뒤에는 오늘 종가를 받는다.
 async function loadPrices() {
   const now = kst(), today = now.slice(0, 10), time = now.slice(11), openDay = isOpenDay(today, data.days), rows = [...data.items, ...data.seen];
-  const shown = [...data.top, ...data.held, ...data.seen, ...data.items.filter((x) => location.hash === `#rec-${x.id}`)];
+  const shown = [...data.top, ...data.held, ...data.seen, ...data.recent, ...data.items.filter((x) => location.hash === `#rec-${x.id}`)];
   // shortcut: 한 번에 30종목까지 받는다. Top 5와 살펴본 6개, 보유 19개를 넘으면 나눠 받는다.
   const codes = [...new Set(shown.map((x) => x.code))].slice(0, 30);
   if (!openDay || time < '09:00' || !codes.length) return;
@@ -100,11 +103,11 @@ async function loadPrices() {
   data.priceError = error ? (await error.context?.json?.().catch(() => null))?.error ?? '서버에 접속하지 못했습니다.' : null;
   for (const q of quotes ?? []) for (const x of rows) if (x.code === q.code) applyQuote(x, q, today, time, openDay);
 }
-// 읽거나 입력하는 화면은 다시 그리지 않는다.
+// 입력하는 화면은 다시 그리지 않는다.
 async function updatePrices() {
   await loadPrices();
   if (!data || $('dialog').open) return;
-  if (!['#score', '#settings'].includes(location.hash)) {
+  if (location.hash !== '#settings') {
     const open = [...document.querySelectorAll('#view details')].map((d) => d.open), y = scrollY;
     render();
     document.querySelectorAll('#view details').forEach((d, i) => { d.open = open[i] ?? false; });
@@ -115,7 +118,7 @@ async function updatePrices() {
 
 // ---------- 그림 ----------
 // 왼쪽은 지나온 하루하루(캔들), 오른쪽은 앞으로의 계획(목표가, 살 구간, 손절가). 모두 같은 가격 눈금이다.
-function stockChart(x, plan, { big, bought } = {}) {
+function stockChart(x, plan, { big, bought, since } = {}) {
   const all = x.bars ?? [], bars = all.slice(big ? -65 : -42), n = bars.length;
   if (n < 2) return h('p', { class: 'quiet' }, '그래프를 그릴 시세가 아직 없습니다.');
   const W = big ? 330 : 300, plot = big ? 190 : 118, volume = big ? 44 : 0, H = 16 + plot + volume + 22;
@@ -145,6 +148,9 @@ function stockChart(x, plan, { big, bought } = {}) {
     spread(rows.map(([v]) => y(v) + 4), 18, 14, top).forEach((at, i) => { const [v, word, cls] = rows[i];
       parts.push(s('g', { class: `label ${cls}` }, s('rect', { x: right + 9, y: at - 12, width: W - right - 9, height: 16, rx: 4 }), s('text', { x: right + 9 + (W - right - 9) / 2, y: at, 'text-anchor': 'middle' }, i === 1 && !bought ? '살 구간' : `${word} ${num(v)}`))); });
   }
+  // 산 날부터 산 값에 선을 그어 그 뒤 얼마나 움직였는지 보여준다.
+  const from = bars.findIndex((b) => b.date === since);
+  if (from >= 0) parts.push(s('line', { x1: mid(from), x2: right, y1: y(bought), y2: y(bought), class: 'l-buy' }), s('line', { x1: mid(from), x2: mid(from), y1: 16, y2: top, class: 'l-buy far' }), s('circle', { cx: mid(from), cy: y(bought), r: 3.5, class: 'buy' }));
   parts.push(s('circle', { cx: plan ? right : mid(n - 1), cy: y(value), r: 4.5, class: 'now' }));
   const svg = s('svg', { class: 'candles', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${x.name} 최근 ${n}거래일. 가장 높은 값 ${won(Math.max(...highs))}, 가장 낮은 값 ${won(Math.min(...lows))}, 마지막 종가 ${won(bars.at(-1).close)}${plan ? `. 목표 ${won(plan.target)}, 손절 ${won(plan.stop)}` : ''}` }, parts);
   if (!big) return svg;
@@ -318,9 +324,26 @@ function scoreBlock(title, sims) {
     sims.map(simRow)];
 }
 
+function assumedView() {
+  const rows = data.recent.map((x) => [x, assumed(x.bars ?? [], x.versions.at(-1).opinion.dataDate, x.versions.at(-1).plan, x.cost)]).filter(([, a]) => a);
+  return rows.length > 0 && [h('h2', { class: 'lead' }, '추천 전날 종가에 샀다면'),
+    h('p', { class: 'quiet' }, '추천을 보고 바로 샀다고 가정한 참고 성적입니다. 실제로는 그 가격에 살 수 없으므로 아래의 채점에는 넣지 않습니다.'),
+    rows.map(([x, a]) => {
+      const diff = a.value / a.price - 1;
+      return h('a', { class: 'stock', href: `#rec-${x.id}` },
+        h('span', { class: 'title' }, h('span', { class: 'name' }, x.name, h('small', null, `${day(a.date)} 종가에 삼. `, a.exit ? `${EXIT[a.exit.reason]} ${day(a.exit.date)}에 끝남` : a.days ? `보유 ${a.days}거래일째` : '아직 장이 열리지 않음')), priceTag(x)),
+        stockChart(x, x.versions.at(-1).plan, { bought: a.price, since: a.date }),
+        h('dl', { class: 'strip even' },
+          h('div', null, h('dt', null, '산 값'), h('dd', null, won(a.price))),
+          h('div', null, h('dt', null, a.exit ? '판 값' : '지금 값'), h('dd', null, won(a.value))),
+          h('div', null, h('dt', null, '오르내림'), h('dd', { class: tone(diff) }, pct(diff)))),
+        h('p', { class: 'quiet' }, a.days ? ['수수료와 세금까지 빼면 ', h('b', { class: tone(a.net) }, pct(a.net))] : '다음 거래일부터 가격과 수익률이 바뀝니다.'));
+    })];
+}
 function scoreView() {
   const { scored, cost } = data, c = cost.KOSPI;
   return [h('div', { class: 'head' }, h('h1', null, '성적')),
+    assumedView(), h('h2', { class: 'lead' }, '모의투자 채점'),
     h('p', { class: 'quiet' }, '산 것과 관계없이 모든 추천을 모의투자로 채점합니다. 내 실제 손익은 보유 화면에 있습니다.'),
     !scored.length && h('p', { class: 'quiet' }, '아직 채점한 추천이 없습니다. 추천이 나온 날 장이 끝나면 채워집니다.'),
     scored.length > 0 && [scoreBlock('1~2주 추천', scored.filter((x) => x.horizon === 'short')), scoreBlock('1~3개월 추천', scored.filter((x) => x.horizon === 'long'))],

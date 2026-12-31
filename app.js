@@ -8,6 +8,7 @@ import { applyQuote } from './live.js';
 const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (id) => document.getElementById(id);
 const worker = navigator.serviceWorker?.register('./sw.js', { type: 'module' });
+const native = window.RiceantApp; // 설치한 앱(ver1)에서만 있다. android의 MainActivity.Bridge
 let data = null, loadedAt = 0;
 
 // 추천과 뉴스 글은 HTML로 해석하지 않는다. 글자는 항상 글자로만 넣는다.
@@ -385,7 +386,7 @@ function scoreView() {
 }
 
 // ---------- 설정 ----------
-const VERSION = 'ver0'; // 새 버전을 낼 때 git 태그와 함께 올린다
+const VERSION = 'ver1'; // 새 버전을 낼 때 git 태그와 함께 올린다
 const HELP = { kis: '가격과 수급을 받습니다. 하루짜리 접속 토큰은 앱이 알아서 새로 받습니다. 아래는 1년마다 다시 신청하는 키의 기한입니다.',
   data_go: '전 종목의 하루 시세를 받습니다. 키 하나를 계속 씁니다. 기한은 신청한 계정의 마이페이지, 활용기간에 나옵니다. 비워 두어도 기한이 지나면 여기에 원인이 표시됩니다.',
   dart: '공시와 실적을 받습니다. 기한이 따로 안내되어 있지 않습니다.', claude: '평일 아침 7시 30분쯤 종목을 평가합니다. Claude 구독 사용량을 씁니다.' };
@@ -409,8 +410,9 @@ function settingsView() {
         h('p', { class: 'quiet' }, HELP[x.id]),
         keyed && h('label', null, h('span', null, '키 기한 ', left ? h('b', { class: left.tone }, left.text) : h('b', { class: 'warn' }, '아직 모름')), input));
     }),
-    h('h2', null, '계정'), h('p', { class: 'quiet' }, '로그아웃하면 이 기기의 알림도 꺼집니다.'), h('button', { onclick: logout }, '로그아웃'),
-    h('h2', null, '앱 정보'), h('p', null, `Riceant ${VERSION}`), h('p', null, h('a', { href: 'Riceant.apk', download: 'Riceant.apk' }, '안드로이드 설치 파일 받기 (APK)'))];
+    h('h2', null, '계정'), h('p', { class: 'quiet' }, native ? '로그아웃하면 위젯의 추천도 지워집니다.' : '로그아웃하면 이 기기의 알림도 꺼집니다.'), h('button', { onclick: logout }, '로그아웃'),
+    native && [h('h2', null, '알림과 위젯'), h('p', null, '알림은 아직 Chrome으로 켠 예전 Riceant가 보냅니다. 예전 앱을 지우지 마세요.'), h('p', null, '위젯은 홈 화면의 빈 곳을 길게 눌러 위젯에서 Riceant를 고르면 나옵니다.')],
+    h('h2', null, '앱 정보'), h('p', null, `Riceant ${VERSION}${native ? '' : ' (Chrome에서 실행)'}`), h('p', null, h('a', { href: 'Riceant.apk', download: 'Riceant.apk' }, '안드로이드 설치 파일 받기 (APK)'))];
 }
 
 function render() {
@@ -439,7 +441,7 @@ async function notices() {
   if (isOpenDay(today, data.days) && priceStalled(times, time, Date.now()))
     out.push(h('p', null, latest ? `가격 알림이 멈췄습니다. 마지막 확인 ${day(kst(latest))} ${kst(latest).slice(11)}` : '가격 알림이 아직 시작되지 않았습니다.'));
   if (data.priceError) out.push(h('p', null, `현재가를 받지 못했습니다. ${data.priceError}`, h('button', { onclick: updatePrices }, '다시 받기')));
-  if (!(await subscription().catch(() => null))) out.push(h('p', null, '알림이 꺼져 있음', h('button', { onclick: enablePush }, '알림 켜기')));
+  if (!native && !(await subscription().catch(() => null))) out.push(h('p', null, '알림이 꺼져 있음', h('button', { onclick: enablePush }, '알림 켜기')));
   $('notices').replaceChildren(...out);
 }
 
@@ -545,8 +547,21 @@ function loginView() {
   } }, h('label', null, '이메일', email), h('label', null, '비밀번호', password), error, button));
 }
 
+// 위젯이 추천만 읽을 수 있게 이 폰의 열쇠를 등록한다. 서버에는 해시만 보낸다.
+async function widgetHash() {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(native.widgetToken())));
+  return [...digest].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+async function linkWidget() {
+  await get(db.from('widget_tokens').upsert({ token_hash: await widgetHash() }, { ignoreDuplicates: true }));
+  native.refreshWidget();
+}
 async function logout() {
   try {
+    if (native) {
+      await get(db.from('widget_tokens').delete().eq('token_hash', await widgetHash()));
+      native.clearWidget();
+    }
     const sub = await subscription();
     if (sub) {
       await get(db.from('push_subscriptions').delete().eq('endpoint', sub.endpoint));
@@ -566,6 +581,7 @@ async function refresh() {
     await load();
     render();
     await notices();
+    if (native) linkWidget().catch((e) => toast(`위젯을 연결하지 못했습니다. ${reason(e)}`));
     updatePrices().catch(() => {}); // 저장된 가격을 먼저 보여주고 현재가로 바꾼다
   } catch (e) {
     if (data) return toast(`새로 불러오지 못했습니다. ${reason(e)}`);

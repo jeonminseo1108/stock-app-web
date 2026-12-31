@@ -2,49 +2,23 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://jwnmxotfdfolpzotavrf.supabase.co; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta name="robots" content="noindex">
 <title>주식 추천</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.png">
-<style>
-  body { font: 18px/1.6 system-ui, sans-serif; margin: 24px; color: #1c2530; }
-  button { font: inherit; min-height: 48px; padding: 0 20px; }
-  canvas { width: 100%; max-width: 450px; border: 1px solid #ccd3da; }
-</style>
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-<h1>알림 시험</h1>
-<p>알림을 켜면 예시 그래프가 든 알림이 옵니다. 실제 추천이 아닙니다.</p>
-<button id="on">알림 켜기</button>
-<p id="status" role="status"></p>
-<canvas id="preview" width="900" height="450" aria-label="알림에 들어갈 그래프 예시"></canvas>
-<script type="module">
-  import { SUPABASE_URL, VAPID_PUBLIC_KEY } from './config.js';
-  import { drawCharts } from './chart.js';
-  const status = document.querySelector('#status');
-  const wave = (n, up) => Array.from({ length: 40 }, (_, i) => Math.round(n * (1 + up * i / 40 + 0.03 * Math.sin(i / 2))));
-  drawCharts(document.querySelector('#preview'), [
-    { name: '가나전자', closes: wave(48000, 0.12) }, { name: '다라바이오로직스', closes: wave(812000, -0.08) },
-    { name: '마바중공업', closes: wave(12300, 0.05) }, { name: '사아화학', closes: wave(95000, -0.02) },
-    { name: '자차금융지주', closes: wave(61000, 0.2) }]);
-  const ready = navigator.serviceWorker.register('./sw.js', { type: 'module' });
-  document.querySelector('#on').onclick = async () => {
-    try {
-      if (await Notification.requestPermission() !== 'granted') {
-        status.textContent = '알림이 막혀 있습니다. 브라우저의 사이트 설정에서 알림을 허용해 주세요.';
-        return;
-      }
-      await ready;
-      const reg = await navigator.serviceWorker.ready;
-      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: VAPID_PUBLIC_KEY });
-      const res = await fetch(`${SUPABASE_URL}/functions/v1/push-test`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(sub) });
-      if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
-      status.textContent = '알림을 켰습니다. 곧 시험 알림이 옵니다.';
-    } catch (e) {
-      status.textContent = `알림을 켜지 못했습니다. ${e.message}`;
-    }
-  };
-</script>
+<div id="notices" role="status"></div>
+<main id="view" tabindex="-1"><p class="quiet">불러오는 중</p></main>
+<nav id="tabs" aria-label="화면" hidden>
+  <a href="#top">Top 5</a><a href="#hold">보유</a><a href="#score">성적</a>
+</nav>
+<div id="toast" role="status"></div>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+<script src="vendor/supabase.js"></script>
+<script type="module" src="app.js"></script>
 </body>
 </html>

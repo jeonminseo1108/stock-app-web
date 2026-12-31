@@ -1,6 +1,5 @@
-export function scalePoints(values, width, height) {
-  const min = Math.min(...values);
-  const range = Math.max(...values) - min;
+export function scalePoints(values, width, height, min = Math.min(...values), max = Math.max(...values)) {
+  const range = max - min;
   const step = values.length > 1 ? width / (values.length - 1) : 0;
   return values.map((v, i) => [i * step, range ? height - ((v - min) / range) * height : height / 2]);
 }

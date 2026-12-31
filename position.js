@@ -19,6 +19,10 @@ export function position(trades, rates) {
   return { qty, avgPrice: qty ? avgPrice : 0, realized, lot: qty ? lot : null };
 }
 
+// 산 날의 계획에서 시작해, 그 뒤 아침 분석이 고친 것 중 가장 최근 것을 쓴다. 서버의 positions.ts와 같다.
+export const heldPlan = (versions, bought) =>
+  (versions.filter((v) => v.id > bought && v.opinion?.update).sort((a, b) => b.id - a.id)[0] ?? versions.find((v) => v.id === bought))?.plan;
+
 const nextDay = (date) => new Date(Date.parse(date) + 86400e3).toISOString().slice(0, 10);
 export const isOpenDay = (date, holidays) => new Date(date).getUTCDay() % 6 !== 0 && !holidays.has(date);
 

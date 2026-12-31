@@ -1,5 +1,5 @@
 import { SUPABASE_KEY, SUPABASE_URL, VAPID_PUBLIC_KEY } from './config.js';
-import { buyState, dayCount, gain, isOpenDay, lastDay, position } from './position.js';
+import { buyState, dayCount, gain, isOpenDay, lastDay, position, heldPlan } from './position.js';
 import { assumed, priceStalled, summarize } from './stats.js';
 import { average, mergeBars, monthStarts, spread } from './candles.js';
 import { expiry, serviceState } from './status.js';
@@ -60,9 +60,11 @@ async function load() {
   const items = recs.map((r) => {
     const versions = r.rec_versions.sort((a, b) => (a.trade_date < b.trade_date ? 1 : -1));
     const own = trades.filter((t) => t.rec_id === r.id).map((t) => ({ ...t, price: +t.price }));
-    const pos = position(own, cost[r.market]);
+    const pos = position(own, cost[r.market]), lot = pos.lot?.version_id;
     return { ...r, versions, now: versions[0], before: versions[1], trades: own, pos, cost: cost[r.market],
-      bought: versions.find((v) => v.id === pos.lot?.version_id) };
+      bought: versions.find((v) => v.id === lot), plan: heldPlan(versions, lot),
+      // 산 뒤에 나온 계획 수정, 큰 소식, 매도 의견. 최근 것부터
+      news: lot ? versions.filter((v) => v.id > lot && (v.opinion.update || v.action === 'sell')) : [] };
   });
   const held = items.filter((x) => x.pos.qty > 0);
   const heldCodes = new Set(held.map((x) => x.code));
@@ -190,6 +192,23 @@ function outlookView(run) {
       h('p', null, p.text), source(p.source))))));
 }
 
+// ---------- 보유 종목 소식 ----------
+// 기기마다 어디까지 봤는지 기억한다. 앱을 연 뒤에 본 것은 닫을 때까지 계속 강조한다.
+const seenNews = () => { try { return JSON.parse(localStorage.getItem('seen-news')) ?? {}; } catch { return {}; } };
+const seenBefore = seenNews();
+const unread = (x) => x.news.length > 0 && x.news[0].id > (seenNews()[x.id] ?? 0);
+const isFresh = (x) => x.news.length > 0 && (x.news[0].trade_date === data.run?.trade_date || x.news[0].id > (seenBefore[x.id] ?? 0));
+function markSeen(x) {
+  try { if (unread(x)) localStorage.setItem('seen-news', JSON.stringify({ ...seenNews(), [x.id]: x.news[0].id })); } catch { /* 저장할 수 없으면 표시만 남는다 */ }
+}
+const CHANGED = [['target', '목표가', won], ['stop', '손절가', won], ['maxDays', '보유 기간', (n) => `${n}거래일`]];
+const moved = (v) => (v.opinion.update ? CHANGED.filter(([k]) => v.opinion.update[k] !== v.opinion.update.before[k]) : []);
+const newsTitle = (v) => (v.action === 'sell' ? '매도 의견이 나왔어요' : moved(v).length ? '보유 계획을 바꿨어요' : '큰 소식이 있어요');
+const newsView = (v, fresh) => h('section', { class: `news${fresh ? ' fresh' : ''}` },
+  h('h3', null, newsTitle(v), h('small', null, day(v.trade_date))),
+  moved(v).length > 0 && h('dl', null, moved(v).map(([k, label, show]) => [h('dt', null, label), h('dd', null, h('s', null, show(v.opinion.update.before[k])), ' → ', h('b', null, show(v.opinion.update[k])))])),
+  v.action === 'sell' ? list(v.opinion.reasons) : h('p', null, v.opinion.update.why), v.opinion.sources.slice(0, 2).map(source));
+
 const priceTag = (x) => h('span', { class: 'tag' }, x.price ? [h('b', null, h('small', null, '현재가'), won(x.price.value)),
   x.prevClose && h('span', null, `전날 종가 ${won(x.prevClose)} `, h('b', { class: tone(x.change) }, pct(x.change))),
   h('small', { class: x.price.live && 'live' }, `${x.price.at} 기준`)] : h('b', null, '시세 없음'));
@@ -249,29 +268,33 @@ const tradeRows = (x) => [h('h2', null, '내 매매 기록'), x.trades.map((t) =
   h('span', null, `${day(kst(t.traded_at))} ${t.side === 'buy' ? '구매' : '판매'} ${t.qty}주, ${won(t.price)}`),
   h('button', { class: 'plain', onclick: () => tradeDialog(x, t.side, t) }, '고치기')))];
 
-function planRows(p, from) {
+function planRows(p, from, changed = []) {
+  const mark = (k) => (changed.includes(k) ? 'changed' : '');
   return h('dl', null,
     !from && [h('dt', null, '매수'), h('dd', null, `${p.buyFrom}~${p.buyTo}, ${range(p)}`), h('dt', null, '사지 않기'), h('dd', null, `${won(p.skipAbove)} 초과`)],
-    h('dt', null, '목표가'), h('dd', { class: 'up' }, won(p.target)),
-    h('dt', null, '손절가'), h('dd', { class: 'down' }, won(p.stop)),
-    h('dt', null, '보유 기간'), h('dd', null, from ? `${day(lastDay(from, p.maxDays, data.days))}까지 (${p.maxDays}거래일)` : `최대 ${p.maxDays}거래일`));
+    h('dt', null, '목표가'), h('dd', { class: `up ${mark('target')}` }, won(p.target)),
+    h('dt', null, '손절가'), h('dd', { class: `down ${mark('stop')}` }, won(p.stop)),
+    h('dt', null, '보유 기간'), h('dd', { class: mark('maxDays') }, from ? `${day(lastDay(from, p.maxDays, data.days))}까지 (${p.maxDays}거래일)` : `최대 ${p.maxDays}거래일`));
 }
 
 function detailView(id) {
   const x = data.items.find((r) => r.id === id);
   if (!x?.now) return [h('h1', null, '추천을 찾을 수 없습니다'), h('p', null, h('a', { href: '#top' }, 'Top 5로 돌아가기'))];
-  const holding = x.pos.qty > 0, v = holding ? x.bought ?? x.now : x.now;
+  const holding = x.pos.qty > 0, v = x.now, plan = holding ? x.plan ?? v.plan : v.plan;
+  const fresh = holding && isFresh(x), changed = fresh ? moved(x.news[0]).map(([k]) => k) : [];
+  if (holding) markSeen(x);
   const profit = holding && x.price && gain(x.pos.qty, x.pos.avgPrice, x.price.value, x.cost);
   const buyable = !holding && data.top.includes(x);
   return [h('div', { class: 'title' }, h('h1', { class: 'name' }, x.name), priceTag(x)),
     h('p', { class: 'quiet' }, holding ? `${x.pos.qty}주 보유, 평균 ${won(x.pos.avgPrice)}` :
       buyable ? `${rankText(x)}, 추천 ${dayCount(x.first_date, x.now.trade_date, data.days)}일째, 예상 보유 ${horizon(x)}` : '지금은 Top 5에 없는 추천입니다.'),
-    holding && x.now.action === 'sell' && h('div', { class: 'alert' }, h('strong', null, `${day(x.now.trade_date)} 매도 의견`), list(x.now.opinion.reasons)),
-    buyable && x.price && h('p', null, h('strong', null, STATE[buyState(x.price.value, v.plan)])),
+    holding && x.news.length > 0 && newsView(x.news[0], fresh),
+    buyable && x.price && h('p', null, h('strong', null, STATE[buyState(x.price.value, plan)])),
     profit !== false && profit !== null && profit !== undefined && h('p', null, '지금 팔면 ', h('strong', { class: tone(profit) }, signed(profit)), ' (수수료와 세금을 뺀 추정)'),
-    stockChart(x, v.plan, { big: true, bought: holding && x.pos.avgPrice }), !holding && planStrip(v.plan), planRows(v.plan, holding && kst(x.pos.lot.traded_at).slice(0, 10)),
+    stockChart(x, plan, { big: true, bought: holding && x.pos.avgPrice }), !holding && planStrip(plan), planRows(plan, holding && kst(x.pos.lot.traded_at).slice(0, 10), changed),
     buyable && h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: () => tradeDialog(x, 'buy') }, '구매함'), h('button', { onclick: () => hide(x) }, '관심 없음')),
     holding && h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: () => tradeDialog(x, 'sell') }, '판매함'), h('button', { onclick: () => tradeDialog(x, 'buy') }, '더 구매함')),
+    holding && x.news.length > 1 && [h('h2', null, '지난 변경과 소식'), x.news.slice(1).map((n) => newsView(n))],
     opinionView(v.opinion), x.trades.length > 0 && tradeRows(x)];
 }
 
@@ -279,14 +302,14 @@ function holdView() {
   const { held, sold } = data;
   return [h('div', { class: 'head' }, h('h1', null, '보유')),
     !held.length && h('p', { class: 'quiet' }, '보유한 종목이 없습니다. 증권사 앱에서 산 뒤 추천 화면의 "구매함"을 누르면 여기로 옮겨집니다.'),
-    held.map((x) => {
-      const v = x.bought ?? x.now, profit = x.price && gain(x.pos.qty, x.pos.avgPrice, x.price.value, x.cost);
-      return h('a', { class: 'stock', href: `#rec-${x.id}` },
+    [...held].sort((a, b) => isFresh(b) - isFresh(a)).map((x) => {
+      const plan = x.plan ?? x.now.plan, latest = isFresh(x) && x.news[0], profit = x.price && gain(x.pos.qty, x.pos.avgPrice, x.price.value, x.cost);
+      return h('a', { class: `stock${latest ? ' fresh' : ''}`, href: `#rec-${x.id}` },
+        latest && h('p', { class: 'flag' }, h('b', null, newsTitle(latest)), moved(latest).map(([k, label, show]) => h('span', null, `${label} ${show(latest.opinion.update.before[k])} → ${show(latest.opinion.update[k])}`))),
         h('span', { class: 'title' }, h('span', null, x.name), profit !== null && h('span', { class: tone(profit) }, `${signed(profit)} (${((profit / (x.pos.qty * x.pos.avgPrice)) * 100).toFixed(1)}%)`)),
-        stockChart(x, v.plan, { bought: x.pos.avgPrice }),
-        x.now.action === 'sell' && h('p', null, h('strong', { class: 'down' }, `${day(x.now.trade_date)} 매도 의견이 나왔어요`)),
+        stockChart(x, plan, { bought: x.pos.avgPrice }),
         h('p', null, `${x.pos.qty}주, 평균 ${won(x.pos.avgPrice)}, 현재 ${priceLine(x)}`),
-        h('p', { class: 'quiet' }, `${day(lastDay(kst(x.pos.lot.traded_at).slice(0, 10), v.plan.maxDays, data.days))}까지 보유`));
+        h('p', { class: 'quiet' }, `${day(lastDay(kst(x.pos.lot.traded_at).slice(0, 10), plan.maxDays, data.days))}까지 보유`));
     }),
     sold.length > 0 && [h('h2', null, '모두 판 종목'), sold.map((x) => h('a', { class: 'row', href: `#rec-${x.id}` }, x.name, h('span', { class: tone(x.pos.realized) }, signed(x.pos.realized))))],
     held.length + sold.length > 0 && h('p', { class: 'quiet' }, '손익은 수수료와 세금을 뺀 추정값이라 증권사 앱과 조금 다를 수 있습니다.')];
@@ -400,6 +423,9 @@ function render() {
   $('view').replaceChildren(...view.flat(9).filter(Boolean));
   $('tabs').hidden = false;
   for (const a of $('tabs').children) a.toggleAttribute('aria-current', a.hash === `#${see ? 'top' : hash}`);
+  const count = data.held.filter(unread).length, tab = $('tabs').querySelector('[href="#hold"]');
+  tab.querySelector('.count')?.remove();
+  if (count) tab.append(h('span', { class: 'count' }, count, h('span', { class: 'hidden' }, '개 새 소식')));
 }
 
 // ---------- 상단 상태 ----------

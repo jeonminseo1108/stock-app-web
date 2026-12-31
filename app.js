@@ -78,9 +78,9 @@ async function load() {
     const last = bars.at(-1), live = minute[0];
     const price = live && (!last || kst(live.t).slice(0, 10) > last.date)
       ? { value: live.close, t: live.t, at: `${day(kst(live.t))} ${kst(live.t).slice(11)}` }
-      : last ? { value: last.close, at: `${day(last.date)} 종가` } : null;
+      : last ? { value: last.close, at: `${day(last.date)} 마감` } : null;
     const base = price?.t ? bars.at(-1)?.close : bars.at(-2)?.close;
-    for (const x of [...items, ...seen]) if (x.code === code) Object.assign(x, { bars, price, minuteAt: live?.t ?? null, change: base ? price.value / base - 1 : null });
+    for (const x of [...items, ...seen]) if (x.code === code) Object.assign(x, { bars, price, minuteAt: live?.t ?? null, prevClose: base, change: base ? price.value / base - 1 : null });
   }));
   const scored = sims.map((x) => ({ ...x.recommendations, ...x.state, id: x.rec_id, indexReturn: x.index_return === null ? null : +x.index_return }));
   data = { run, days, seen, top, held, sold, items, scored, cost, services };
@@ -182,8 +182,9 @@ function outlookView(run) {
       h('p', null, p.text), source(p.source))))));
 }
 
-const priceTag = (x) => h('span', { class: 'tag' }, h('b', null, x.price ? won(x.price.value) : '시세 없음'), x.change !== null && x.change !== undefined && h('span', { class: tone(x.change) }, pct(x.change)),
-  x.price && h('small', { class: x.price.live && 'live' }, x.price.at));
+const priceTag = (x) => h('span', { class: 'tag' }, x.price ? [h('b', null, h('small', null, '현재가'), won(x.price.value)),
+  x.prevClose && h('span', null, `전날 종가 ${won(x.prevClose)} `, h('b', { class: tone(x.change) }, pct(x.change))),
+  h('small', { class: x.price.live && 'live' }, `${x.price.at} 기준`)] : h('b', null, '시세 없음'));
 // 계획을 한눈에: 얼마에 사서, 얼마를 기대하고, 얼마까지 잃을 수 있는지. 비율은 살 구간의 윗값 기준이다.
 const planStrip = (p) => h('dl', { class: 'strip' },
   h('div', null, h('dt', null, '살 가격'), h('dd', null, `${p.buyLow === null ? '' : `${p.buyLow.toLocaleString('ko-KR')}~`}${p.buyHigh.toLocaleString('ko-KR')}`)),

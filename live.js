@@ -4,8 +4,8 @@ export const phase = (time, openDay, volume) => (!openDay || time < '09:00' || !
 export function applyQuote(x, q, today, time, openDay) {
   const now = phase(time, openDay, q.volume);
   if (!now) return;
-  x.price = { value: q.price, at: now === 'now' ? `지금 ${time}` : '오늘 종가', live: now === 'now' };
-  x.before = q.before;
+  x.price = { value: q.price, at: now === 'now' ? `지금 ${time}` : '오늘 마감', live: now === 'now' };
+  x.prevClose = q.before; // x.before는 지난번 추천이다
   x.change = q.before ? q.price / q.before - 1 : null;
   x.bars = [...(x.bars ?? []).filter((b) => b.date !== today), { date: today, open: q.open, high: q.high, low: q.low, close: q.price, volume: q.volume }];
 }

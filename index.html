@@ -8,13 +8,18 @@
 <title>주식 추천</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.png">
+<meta name="theme-color" content="#0c3b34">
+<link rel="stylesheet" href="fonts/plex.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div id="notices" role="status"></div>
 <main id="view" tabindex="-1"><p class="quiet">불러오는 중</p></main>
 <nav id="tabs" aria-label="화면" hidden>
-  <a href="#top">Top 5</a><a href="#hold">보유</a><a href="#score">성적</a>
+  <a href="#top"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18h18M6 18a6 6 0 0 1 12 0M12 4v4M4.5 9.5l2 2M19.5 9.5l-2 2"/></svg>오늘</a>
+  <a href="#hold"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16v11H4zM9 8V5h6v3M4 13h16"/></svg>보유</a>
+  <a href="#score"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M7 20v-6M12 20V6M17 20v-9"/></svg>성적</a>
+  <a href="#settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0M6 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0"/></svg>설정</a>
 </nav>
 <div id="toast" role="status"></div>
 <dialog id="dialog" aria-labelledby="dialog-title"></dialog>

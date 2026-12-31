@@ -1,7 +1,7 @@
 import { SUPABASE_KEY, SUPABASE_URL, VAPID_PUBLIC_KEY } from './config.js';
-import { scalePoints } from './chart.js';
 import { buyState, dayCount, gain, isOpenDay, lastDay, position } from './position.js';
 import { priceStalled, summarize } from './stats.js';
+import { expiry, serviceState } from './status.js';
 
 const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (id) => document.getElementById(id);
@@ -12,7 +12,7 @@ let data = null, loadedAt = 0;
 function fill(el, props, children) {
   for (const [k, v] of Object.entries(props ?? {}))
     if (k.startsWith('on')) el[k] = v; else if (v !== undefined && v !== false) el.setAttribute(k, v === true ? '' : v);
-  el.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  el.append(...children.flat(9).filter((c) => c !== null && c !== undefined && c !== false));
   return el;
 }
 const h = (tag, props, ...children) => fill(document.createElement(tag), props, children);
@@ -35,13 +35,14 @@ async function get(query) {
 // ---------- 불러오기 ----------
 async function load() {
   // shortcut: 매매 기록은 1000건까지 읽는다. 그보다 많아지면 나눠 읽는다.
-  const [runs, trades, holidays, rates, sims] = await Promise.all([
+  const [runs, trades, holidays, rates, sims, services] = await Promise.all([
     get(db.from('runs').select('*').not('finished_at', 'is', null).order('trade_date', { ascending: false }).limit(1)),
     get(db.from('trades').select('*').order('traded_at')),
     get(db.from('market_holidays').select('date')),
     get(db.from('cost_rates').select('*').lte('from_date', kst().slice(0, 10)).order('from_date')),
     // shortcut: 최근 추천 1000건까지 채점에 넣는다.
     get(db.from('sim_trades').select('*, recommendations(name,market,horizon,first_date)').order('rec_id', { ascending: false })),
+    get(db.from('services').select('*')),
   ]);
   const traded = [...new Set(trades.map((t) => t.rec_id))];
   const recs = await get(db.from('recommendations').select('*, rec_versions(*)')
@@ -65,10 +66,13 @@ async function load() {
 
   const since = kst(Date.now() - 95 * 86400e3).slice(0, 10);
   await Promise.all([...new Set([...top, ...held, ...sold].map((x) => x.code))].map(async (code) => {
-    const [bars, minute] = await Promise.all([
+    const [bars, minute, packet] = await Promise.all([
       get(db.from('daily_bars').select('date,close').eq('code', code).gte('date', since).order('date')),
       get(db.from('minute_bars').select('t,close').eq('code', code).order('t', { ascending: false }).limit(1)),
+      get(db.from('packets').select('last_date,closes').eq('code', code).order('trade_date', { ascending: false }).limit(1)),
     ]);
+    // 공공데이터의 전날 시세는 오후에야 올라온다. 아침 분석이 받아 둔 전날 종가가 더 새것이면 이어 붙인다.
+    if (packet[0] && packet[0].last_date > (bars.at(-1)?.date ?? '')) bars.push({ date: packet[0].last_date, close: packet[0].closes.at(-1) });
     const last = bars.at(-1), live = minute[0];
     const price = live && (!last || kst(live.t).slice(0, 10) > last.date)
       ? { value: live.close, t: live.t, at: `${day(kst(live.t))} ${kst(live.t).slice(11)}` }
@@ -76,41 +80,34 @@ async function load() {
     for (const x of items) if (x.code === code) Object.assign(x, { closes: bars.map((b) => b.close), price });
   }));
   const scored = sims.map((x) => ({ ...x.recommendations, ...x.state, id: x.rec_id, indexReturn: x.index_return === null ? null : +x.index_return }));
-  data = { run, days, top, held, sold, items, scored, cost };
+  data = { run, days, top, held, sold, items, scored, cost, services };
   loadedAt = Date.now();
 }
 
 // ---------- 그림 ----------
-function rail(plan, price) {
-  const lo = Math.min(plan.stop, price ?? plan.stop), hi = Math.max(plan.target, price ?? plan.target);
-  const at = (n) => ((n - lo) / (hi - lo)) * 100;
-  const low = plan.buyLow ?? plan.stop;
-  const zone = h('i'), mark = h('b');
-  zone.style.left = `${at(low)}%`;
-  zone.style.width = `${at(plan.buyHigh) - at(low)}%`;
-  mark.style.left = `${at(price)}%`;
-  return h('div', { 'aria-hidden': 'true' },
-    h('div', { class: 'rail' }, zone, price && mark),
-    h('div', { class: 'ends' }, h('span', { class: 'down' }, `손절 ${won(plan.stop)}`), h('span', { class: 'up' }, `목표 ${won(plan.target)}`)));
-}
-
-function chart({ name, closes }, plan) {
-  if (!closes || closes.length < 2) return h('p', { class: 'quiet' }, '그래프를 그릴 시세가 아직 없습니다.');
-  const W = 360, H = 200, plot = 268, pad = 12;
-  const lo = Math.min(plan.stop, ...closes), hi = Math.max(plan.target, ...closes);
-  const y = (n) => pad + scalePoints([n], 0, H - 2 * pad, lo, hi)[0][1];
-  const low = plan.buyLow ?? plan.stop;
-  const labels = [[plan.target, `목표 ${plan.target.toLocaleString()}`, 'var(--up)'], [(low + plan.buyHigh) / 2, '살 구간', 'var(--zone)'], [plan.stop, `손절 ${plan.stop.toLocaleString()}`, 'var(--down)']];
-  let last = -Infinity;
-  const text = labels.map(([n, t, color]) => {
-    last = Math.min(Math.max(y(n) + 4, last + 15), H - 2);
-    return s('text', { x: plot + 6, y: last, fill: color, 'font-size': 12 }, t);
-  });
-  return s('svg', { class: 'chart', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${name} 최근 3개월 종가. ${won(closes[0])}에서 ${won(closes.at(-1))}. 목표 ${won(plan.target)}, 손절 ${won(plan.stop)}` },
-    s('rect', { x: 0, y: y(plan.buyHigh), width: plot, height: Math.max(3, y(low) - y(plan.buyHigh)), fill: 'var(--zone-soft)' }),
-    [[plan.target, 'var(--up)'], [plan.stop, 'var(--down)']].map(([n, stroke]) => s('line', { x1: 0, x2: plot, y1: y(n), y2: y(n), stroke, 'stroke-dasharray': '5 4' })),
-    s('polyline', { points: scalePoints(closes, plot, H - 2 * pad, lo, hi).map(([px, py]) => `${px},${py + pad}`).join(' '), fill: 'none', stroke: 'var(--ink)', 'stroke-width': 2, 'stroke-linejoin': 'round' }),
-    text);
+// 왼쪽은 지나온 종가, 점은 지금 가격, 오른쪽은 앞으로의 계획(목표가, 살 구간, 손절가). 모두 같은 가격 눈금이다.
+function planChart({ name, closes, price }, plan, { big, bought } = {}) {
+  const past = (closes ?? []).slice(big ? -65 : -40);
+  if (past.length < 2) return h('p', { class: 'quiet' }, '그래프를 그릴 시세가 아직 없습니다.');
+  const W = 360, H = big ? 230 : 136, now = 222, pad = 16, value = price?.value ?? past.at(-1);
+  const lo = Math.min(plan.stop, value, ...past), hi = Math.max(plan.target, value, ...past);
+  const y = (n) => pad + ((hi - n) / (hi - lo || 1)) * (H - 2 * pad);
+  const low = plan.buyLow ?? plan.stop, top = y(plan.buyHigh), bottom = Math.max(y(low), top + 3);
+  const band = (from, to, cls) => s('rect', { x: now, y: from, width: W - now, height: Math.max(0, to - from), class: cls });
+  const level = (n, cls) => s('line', { x1: now, x2: 262, y1: y(n), y2: y(n), class: cls });
+  const labels = [[y(plan.target), `목표 ${plan.target.toLocaleString('ko-KR')}`, 't-up'],
+    bought ? [y(bought), `산 값 ${Math.round(bought).toLocaleString('ko-KR')}`, 't-buy'] : [(top + bottom) / 2, '살 구간', 't-buy'], [y(plan.stop), `손절 ${plan.stop.toLocaleString('ko-KR')}`, 't-down']];
+  // 글자가 겹치지 않게 위에서부터 밀고, 바닥을 넘으면 아래에서부터 올린다.
+  const at = labels.map(([v]) => v + 4);
+  for (let i = 1; i < 3; i++) at[i] = Math.max(at[i], at[i - 1] + 16);
+  at[2] = Math.min(at[2], H - 3);
+  for (let i = 1; i >= 0; i--) at[i] = Math.min(at[i], at[i + 1] - 16);
+  return s('svg', { class: 'plan', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${name}. 최근 종가 ${won(past[0])}에서 ${won(past.at(-1))}. 목표 ${won(plan.target)}, 살 구간 ${range(plan)}, 손절 ${won(plan.stop)}` },
+    band(y(plan.target), bought ? y(bought) : top, 'gain'), band(bought ? y(bought) : bottom, y(plan.stop), 'loss'),
+    bought ? level(bought, 'l-buy') : band(top, bottom, 'zone'), level(plan.target, 'l-up'), level(plan.stop, 'l-down'),
+    s('polyline', { class: 'past', points: past.map((c, i) => `${((i / (past.length - 1)) * now).toFixed(1)},${y(c).toFixed(1)}`).join(' ') }),
+    s('circle', { cx: now, cy: y(value), r: 6, class: 'now' }),
+    labels.map(([, t, cls], i) => s('text', { x: W - 6, y: at[i], 'text-anchor': 'end', class: cls }, t)));
 }
 
 // ---------- 화면 ----------
@@ -119,26 +116,52 @@ const list = (items) => h('ul', null, items.map((t) => h('li', null, t)));
 const horizon = (x) => (x.horizon === 'long' ? '1~3개월' : '1~2주');
 const rankText = (x) => (x.before?.rank && x.before.rank !== x.now.rank ? `${x.before.rank}위 → ${x.now.rank}위` : `${x.now.rank}위`);
 
+const EFFECT = { good: '도움', bad: '부담', mixed: '엇갈림' }, SCOPE = { world: '세계', korea: '국내', sector: '업종' };
+function outlookView(run) {
+  const o = run?.outlook;
+  return h('header', { class: 'sky' },
+    h('p', null, run ? `${day(run.trade_date)} 아침 분석` : '분석을 기다리는 중'),
+    h('h1', null, o?.summary ?? (run ? '이날은 시장 전망을 남기지 못했습니다' : '첫 분석이 끝나면 오늘의 전망이 여기에 나옵니다')),
+    o && h('details', { class: 'points' }, h('summary', null, h('span', null, `핵심 ${o.points.length}가지`), h('span', null, Object.keys(EFFECT).map((k) => [k, o.points.filter((p) => p.effect === k).length]).filter(([, n]) => n).map(([k, n]) => h('span', { class: k }, `${EFFECT[k]} ${n}`)))),
+      Object.keys(SCOPE).map((scope) => o.points.filter((p) => p.scope === scope).map((p, i) => h('details', { class: i ? '' : 'first' },
+      h('summary', null, h('span', { class: 'scope' }, i ? '' : SCOPE[scope]), h('span', null, p.area), h('span', { class: p.effect }, EFFECT[p.effect])),
+      h('p', null, p.text), source(p.source))))));
+}
+
 function topView() {
-  const { top, run, days } = data;
-  return [h('div', { class: 'head' }, h('h1', null, 'Top 5'), run && h('span', { class: 'quiet' }, `${day(run.trade_date)} 분석`)),
-    !top.length && h('p', { class: 'quiet' }, run ? '지금 살 만한 추천이 없습니다. 새 추천은 거래일 아침에 올라옵니다.' : '아직 분석한 적이 없습니다. 분석이 시작되면 여기에 추천이 올라옵니다.'),
+  const { top, run, days } = data, seen = run?.reviewed ?? [];
+  return [outlookView(run), h('h2', { class: 'lead' }, top.length ? `오늘 살 만한 종목 ${top.length}개` : '오늘은 살 만한 종목이 없습니다'),
+    !top.length && h('p', { class: 'quiet' }, run ? '60점을 넘은 종목이 없으면 억지로 채우지 않습니다.' : '새 추천은 거래일 아침에 올라옵니다.'),
     top.map((x) => {
       const p = x.now.plan, n = dayCount(x.first_date, x.now.trade_date, days);
       return h('a', { class: 'stock', href: `#rec-${x.id}` },
-        h('span', { class: 'title' }, h('span', null, h('span', { class: 'rank' }, x.now.rank), x.name), h('span', null, x.price ? won(x.price.value) : '')),
-        rail(p, x.price?.value),
-        h('p', null, `${p.buyFrom}~${p.buyTo}, ${range(p)}일 때 사기`),
-        h('p', { class: 'quiet' }, `${x.price ? `${STATE[buyState(x.price.value, p)]} (${x.price.at}). ` : ''}${n === 1 ? '새 추천' : `추천 ${n}일째`}`));
-    })];
+        h('span', { class: 'title' }, h('b', { class: 'rank' }, x.now.rank), h('span', null, x.name), h('span', null, x.price ? won(x.price.value) : '')),
+        planChart(x, p),
+        h('p', { class: 'when' }, `${p.buyFrom}~${p.buyTo}에 ${range(p)}${p.buyLow === null ? '면' : '이면'} 사기`),
+        h('p', null, x.now.opinion.reasons[0]),
+        h('p', { class: 'quiet' }, `${x.now.score}점, ${horizon(x)} 보유, ${n === 1 ? '새 추천' : `추천 ${n}일째`}${x.price ? `. ${STATE[buyState(x.price.value, p)]} (${x.price.at})` : ''}`));
+    }),
+    seen.length > 0 && [h('h2', null, `살펴봤지만 추천하지 않은 종목 ${seen.length}개`), h('p', { class: 'quiet' }, '눌러서 이유를 볼 수 있습니다.'),
+      seen.map((x) => h('details', { class: 'fold' }, h('summary', null, h('span', null, x.name ?? x.code), h('span', { class: 'quiet' }, `${x.score}점`)), opinionView(x.opinion)))]];
+}
+
+const source = (x) => x?.url?.startsWith('https://') && h('p', { class: 'src' }, h('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer' }, x.title), x.date && ` (${day(x.date)})`);
+const PARTS = [['earnings', '실적', 40], ['flow', '수급', 15], ['news', '뉴스와 전망', 25], ['trend', '추세', 20]];
+function scoreBars(scores) {
+  const total = PARTS.reduce((sum, [k]) => sum + scores[k], 0);
+  return [h('p', { class: 'total' }, h('b', null, total), '점 (100점 중, 60점부터 추천)'), h('dl', { class: 'bars' }, PARTS.map(([k, label, max]) => {
+    const fillBar = h('i');
+    fillBar.style.width = `${(scores[k] / max) * 100}%`;
+    return [h('dt', null, label), h('dd', null, h('span', { class: 'bar', 'aria-hidden': 'true' }, fillBar), `${scores[k]} / ${max}`)];
+  }))];
 }
 
 function opinionView(o) {
-  return [h('h2', null, '근거'), list(o.reasons), h('h2', null, '반대 근거'), list(o.counter),
-    o.invalidation?.length > 0 && [h('h2', null, '판단이 바뀌는 조건'), list(o.invalidation)],
-    h('h2', null, '출처'),
-    h('ul', null, o.sources.filter((x) => x.url?.startsWith('https://')).map((x) => h('li', null,
-      h('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer' }, x.title), x.date && ` (${day(x.date)})`))),
+  return [o.scores && scoreBars(o.scores), h('h3', null, '이렇게 본 이유'), list(o.reasons),
+    o.outlook && [h('h3', null, '앞으로의 전망'), h('p', null, o.outlook)],
+    h('h3', null, '반대로 볼 이유'), list(o.counter),
+    o.invalidation?.length > 0 && [h('h3', null, '판단이 바뀌는 조건'), list(o.invalidation)],
+    h('h3', null, '출처'), o.sources.map(source),
     h('p', { class: 'quiet' }, `${day(o.dataDate)}까지의 데이터로 판단했습니다.`)];
 }
 
@@ -164,10 +187,10 @@ function detailView(id) {
     h('p', { class: 'quiet' }, holding ? `${x.pos.qty}주 보유, 평균 ${won(x.pos.avgPrice)}` :
       buyable ? `${rankText(x)}, 추천 ${dayCount(x.first_date, x.now.trade_date, data.days)}일째, 예상 보유 ${horizon(x)}` : '지금은 Top 5에 없는 추천입니다.'),
     holding && x.now.action === 'sell' && h('div', { class: 'alert' }, h('strong', null, `${day(x.now.trade_date)} 매도 의견`), list(x.now.opinion.reasons)),
-    h('p', null, `현재가 ${priceLine(x)}`),
+    h('p', { class: 'price' }, h('b', null, x.price ? won(x.price.value) : '시세 없음'), x.price && ` ${x.price.at}`),
     buyable && x.price && h('p', null, h('strong', null, STATE[buyState(x.price.value, v.plan)])),
     profit !== false && profit !== null && profit !== undefined && h('p', null, '지금 팔면 ', h('strong', { class: tone(profit) }, signed(profit)), ' (수수료와 세금을 뺀 추정)'),
-    chart(x, v.plan), planRows(v.plan, holding && kst(x.pos.lot.traded_at).slice(0, 10)),
+    planChart(x, v.plan, { big: true, bought: holding && x.pos.avgPrice }), planRows(v.plan, holding && kst(x.pos.lot.traded_at).slice(0, 10)),
     buyable && h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: () => tradeDialog(x, 'buy') }, '구매함'), h('button', { onclick: () => hide(x) }, '관심 없음')),
     holding && h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: () => tradeDialog(x, 'sell') }, '판매함'), h('button', { onclick: () => tradeDialog(x, 'buy') }, '더 구매함')),
     opinionView(v.opinion), x.trades.length > 0 && tradeRows(x)];
@@ -181,7 +204,7 @@ function holdView() {
       const v = x.bought ?? x.now, profit = x.price && gain(x.pos.qty, x.pos.avgPrice, x.price.value, x.cost);
       return h('a', { class: 'stock', href: `#rec-${x.id}` },
         h('span', { class: 'title' }, h('span', null, x.name), profit !== null && h('span', { class: tone(profit) }, `${signed(profit)} (${((profit / (x.pos.qty * x.pos.avgPrice)) * 100).toFixed(1)}%)`)),
-        rail(v.plan, x.price?.value),
+        planChart(x, v.plan, { bought: x.pos.avgPrice }),
         x.now.action === 'sell' && h('p', null, h('strong', { class: 'down' }, `${day(x.now.trade_date)} 매도 의견이 나왔어요`)),
         h('p', null, `${x.pos.qty}주, 평균 ${won(x.pos.avgPrice)}, 현재 ${priceLine(x)}`),
         h('p', { class: 'quiet' }, `${day(lastDay(kst(x.pos.lot.traded_at).slice(0, 10), v.plan.maxDays, data.days))}까지 보유`));
@@ -230,13 +253,40 @@ function scoreView() {
     h('p', { class: 'quiet' }, '산 것과 관계없이 모든 추천을 모의투자로 채점합니다. 내 실제 손익은 보유 화면에 있습니다.'),
     !scored.length && h('p', { class: 'quiet' }, '아직 채점한 추천이 없습니다. 추천이 나온 날 장이 끝나면 채워집니다.'),
     scored.length > 0 && [scoreBlock('1~2주 추천', scored.filter((x) => x.horizon === 'short')), scoreBlock('1~3개월 추천', scored.filter((x) => x.horizon === 'long'))],
-    c && h('p', { class: 'quiet note' }, `수익률은 살 때와 팔 때 수수료 ${+(c.fee * 100).toFixed(4)}%씩, 매도세 ${+(c.sellTax * 100).toFixed(4)}%, 체결 오차 ${+(c.slip * 100).toFixed(4)}%씩을 뺀 값입니다. 과거 성적이 앞으로의 수익을 보장하지 않습니다.`),
+    c && h('p', { class: 'quiet note' }, `수익률은 살 때와 팔 때 수수료 ${+(c.fee * 100).toFixed(4)}%씩, 매도세 ${+(c.sellTax * 100).toFixed(4)}%, 체결 오차 ${+(c.slip * 100).toFixed(4)}%씩을 뺀 값입니다. 과거 성적이 앞으로의 수익을 보장하지 않습니다.`)];
+}
+
+// ---------- 설정 ----------
+const HELP = { kis: '가격과 수급을 받습니다. 기한은 KIS Developers에서 신청한 날부터 1년입니다. 처음 값은 계산한 날짜라 확인이 필요합니다.',
+  data_go: '전 종목의 하루 시세를 받습니다. 기한은 공공데이터포털 마이페이지의 활용기간에 나옵니다.',
+  dart: '공시와 실적을 받습니다. 기한이 따로 안내되어 있지 않습니다.', claude: '평일 아침 7시 30분쯤 종목을 평가합니다. Claude 구독 사용량을 씁니다.' };
+function settingsView() {
+  const today = kst().slice(0, 10);
+  return [h('div', { class: 'head' }, h('h1', null, '설정')), h('h2', null, '연결 상태'),
+    ['claude', 'kis', 'data_go', 'dart'].map((id) => data.services.find((x) => x.id === id)).filter(Boolean).map((x) => {
+      const state = serviceState(x), left = expiry(x.expires_on, today), at = state.tone === 'bad' ? x.last_error_at : x.last_ok;
+      const keyed = x.id === 'kis' || x.id === 'data_go';
+      const input = h('input', { type: 'date', value: x.expires_on ?? '', 'aria-label': `${x.name} 키 기한`, onchange: async () => {
+        try {
+          await get(db.from('services').update({ expires_on: input.value || null }).eq('id', x.id));
+          toast('기한을 저장했습니다');
+          await refresh();
+        } catch (e) { toast(`저장하지 못했습니다. ${reason(e)}`); }
+      } });
+      return h('section', { class: 'service' },
+        h('p', { class: 'title' }, h('span', null, x.name), h('span', { class: `state ${state.tone}` }, { ok: '정상', bad: '문제 있음', idle: '기록 없음' }[state.tone])),
+        state.tone === 'bad' && h('p', null, h('strong', null, state.text)),
+        at && h('p', { class: 'quiet' }, `${state.tone === 'bad' ? '오류가 난 때' : '마지막 성공'} ${when(kst(at))}`),
+        h('p', { class: 'quiet' }, HELP[x.id]),
+        keyed && h('label', null, h('span', null, '키 기한 ', left ? h('b', { class: left.tone }, left.text) : h('b', { class: 'warn' }, '날짜를 넣어 주세요')), input));
+    }),
     h('h2', null, '계정'), h('p', { class: 'quiet' }, '로그아웃하면 이 기기의 알림도 꺼집니다.'), h('button', { onclick: logout }, '로그아웃')];
 }
 
 function render() {
   const hash = location.hash.slice(1) || 'top', rec = hash.match(/^rec-(\d+)$/);
-  const view = rec ? detailView(+rec[1]) : hash === 'hold' ? holdView() : hash === 'score' ? scoreView() : topView();
+  const view = rec ? detailView(+rec[1]) : hash === 'hold' ? holdView() : hash === 'score' ? scoreView() : hash === 'settings' ? settingsView() : topView();
+  document.body.dataset.view = rec ? 'rec' : hash;
   $('view').replaceChildren(...view.flat(9).filter(Boolean));
   $('tabs').hidden = false;
   for (const a of $('tabs').children) a.toggleAttribute('aria-current', a.hash === `#${hash}`);
@@ -245,7 +295,13 @@ function render() {
 // ---------- 상단 상태 ----------
 async function notices() {
   const out = [], now = kst(), today = now.slice(0, 10), time = now.slice(11);
-  if (data.run && data.run.trade_date !== today) out.push(h('p', null, `지난 분석 · ${day(data.run.trade_date)}`));
+  if (isOpenDay(today, data.days) && time >= '08:30' && data.run?.trade_date !== today)
+    out.push(h('p', null, '오늘 분석이 없습니다. 아래는 지난 분석입니다.', h('a', { href: '#settings' }, '원인 보기')));
+  for (const x of data.services) {
+    const left = expiry(x.expires_on, today);
+    if (serviceState(x).tone === 'bad') out.push(h('p', null, `${x.name}에 문제가 있습니다.`, h('a', { href: '#settings' }, '원인 보기')));
+    else if (left && left.tone !== 'ok') out.push(h('p', null, `${x.name} 키 기한이 ${left.text === '오늘까지' ? '오늘까지입니다' : left.text.replace('남음', '남았습니다').replace('지남', '지났습니다')}.`, h('a', { href: '#settings' }, '확인')));
+  }
   const times = [...data.top, ...data.held].map((x) => x.price?.t ?? null), latest = times.filter(Boolean).sort().at(-1);
   if (isOpenDay(today, data.days) && priceStalled(times, time, Date.now()))
     out.push(h('p', null, latest ? `시세가 멈췄습니다. 마지막 시세 ${day(kst(latest))} ${kst(latest).slice(11)}` : '장중 시세가 아직 들어오지 않았습니다.'));
@@ -278,7 +334,17 @@ function toast(text, action, onclick) {
   $('toast').replaceChildren(h('div', null, h('span', null, text), action && h('button', { onclick }, action)));
   toastTimer = setTimeout(() => $('toast').replaceChildren(), 7000);
 }
-const reason = (e) => (e?.code === '23514' ? e.message : !navigator.onLine || /fetch/i.test(e?.message) ? '인터넷 연결을 확인하고 다시 눌러 주세요.' : `다시 시도해 주세요. (${e?.message ?? e})`);
+// 무엇이 문제이고 무엇을 하면 되는지 적는다.
+function reason(e) {
+  const text = String(e?.message ?? e);
+  if (e?.code === '23514') return text; // DB가 만든 수량 안내
+  if (!navigator.onLine) return '인터넷이 끊겼습니다. 연결한 뒤 다시 눌러 주세요.';
+  if (/fetch|network/i.test(text)) return '서버에 접속하지 못했습니다. 잠시 뒤 다시 눌러 주세요. 계속되면 Supabase 프로젝트가 멈췄는지 확인해 주세요.';
+  if (e?.code === 'PGRST301' || e?.code === 'PGRST303' || /jwt/i.test(text)) return '로그인이 만료됐습니다. 로그아웃한 뒤 다시 로그인해 주세요.';
+  if (e?.code === '42501') return '이 계정에는 권한이 없습니다. 앱 주인 계정으로 로그인했는지 확인해 주세요.';
+  if (e?.status === 429) return '너무 여러 번 시도했습니다. 몇 분 뒤 다시 해 주세요.';
+  return `다시 시도해 주세요. (${text})`;
+}
 
 // ---------- 매매 기록 ----------
 async function hide(x) {
